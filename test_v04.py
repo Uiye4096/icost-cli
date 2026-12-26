@@ -8,6 +8,7 @@ import copy
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -903,6 +904,91 @@ class V04Tests(unittest.TestCase):
         self.assertEqual(self.urls, [])
         self.assertEqual(self.fixture.writer_calls, [])
         self.assertFalse(self.directory.exists())
+
+    def test_launch_app_defaults_to_hidden_background_and_supports_foreground(self):
+        with patch.dict(os.environ, {}, clear=False), patch('icost_realm.subprocess.run') as run:
+            os.environ.pop('ICOST_FOREGROUND', None)
+            icost_realm.launch_app()
+            self.assertEqual(run.call_args.args[0],
+                             ['/usr/bin/open', '-g', '-j', '-b', icost_realm.APP_BUNDLE])
+        with patch('icost_realm.subprocess.run') as run:
+            icost_realm.launch_app(background=False)
+            self.assertEqual(run.call_args.args[0],
+                             ['/usr/bin/open', '-b', icost_realm.APP_BUNDLE])
+        with patch.dict(os.environ, {'ICOST_FOREGROUND': '1'}), patch('icost_realm.subprocess.run') as run:
+            icost_realm.launch_app()
+            self.assertEqual(run.call_args.args[0],
+                             ['/usr/bin/open', '-b', icost_realm.APP_BUNDLE])
+
+    def test_restart_app_passes_hidden_background_or_foreground_to_open(self):
+        self.fixture.app_running_flag = False
+        dry = self.run_cli(['record', 'edit', 'REC1', '--amount', '15', '--dry-run'])[1]
+        plan_hash = dry['data']['planHash']
+
+        def run_real_launch(extra_args, env=None):
+            with ExitStack() as stack:
+                if env is not None:
+                    stack.enter_context(patch.dict(os.environ, env, clear=False))
+                else:
+                    stack.enter_context(patch.dict(os.environ, {}, clear=False))
+                    os.environ.pop('ICOST_FOREGROUND', None)
+                stack.enter_context(patch('icost_realm.realm_source', return_value=self.realm))
+                stack.enter_context(patch('icost_realm.writer_path', return_value=self.writer))
+                stack.enter_context(patch('icost_realm.app_running', return_value=False))
+                stack.enter_context(patch('icost_realm.run_writer', side_effect=self.fixture.fake_writer))
+                stack.enter_context(patch('icost_realm.now_ms', side_effect=lambda: self.clock[0]))
+                stack.enter_context(patch('icost_realm.time.sleep', return_value=None))
+                stack.enter_context(patch('icost.open_url', side_effect=AssertionError('No real opener permitted')))
+                run_mock = stack.enter_context(patch('icost_realm.subprocess.run'))
+                with redirect_stdout(io.StringIO()) as output:
+                    code = icost.main(['record', 'edit', 'REC1', '--amount', '15', '--plan-hash',
+                                       plan_hash, '--confirm', '--restart-app', *extra_args, '--json'],
+                                      reader=self.fixture, opener=self.urls.append, directory=self.directory)
+                return code, json.loads(output.getvalue()), run_mock.call_args.args[0]
+
+        code, res, cmd = run_real_launch([])
+        self.assertEqual(code, 0, res)
+        self.assertEqual(cmd, ['/usr/bin/open', '-g', '-j', '-b', icost_realm.APP_BUNDLE])
+
+        # Reset fixture amount back to 15->16 for a second confirm with --foreground.
+        dry2 = self.run_cli(['record', 'edit', 'REC1', '--amount', '16', '--dry-run'])[1]
+        plan_hash = dry2['data']['planHash']
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, {}, clear=False))
+            os.environ.pop('ICOST_FOREGROUND', None)
+            stack.enter_context(patch('icost_realm.realm_source', return_value=self.realm))
+            stack.enter_context(patch('icost_realm.writer_path', return_value=self.writer))
+            stack.enter_context(patch('icost_realm.app_running', return_value=False))
+            stack.enter_context(patch('icost_realm.run_writer', side_effect=self.fixture.fake_writer))
+            stack.enter_context(patch('icost_realm.now_ms', side_effect=lambda: self.clock[0]))
+            stack.enter_context(patch('icost_realm.time.sleep', return_value=None))
+            stack.enter_context(patch('icost.open_url', side_effect=AssertionError('No real opener permitted')))
+            run_mock = stack.enter_context(patch('icost_realm.subprocess.run'))
+            with redirect_stdout(io.StringIO()) as output:
+                code = icost.main(['record', 'edit', 'REC1', '--amount', '16', '--plan-hash',
+                                   plan_hash, '--confirm', '--restart-app', '--foreground', '--json'],
+                                  reader=self.fixture, opener=self.urls.append, directory=self.directory)
+            self.assertEqual(code, 0, output.getvalue())
+            self.assertEqual(run_mock.call_args.args[0], ['/usr/bin/open', '-b', icost_realm.APP_BUNDLE])
+
+        dry3 = self.run_cli(['record', 'edit', 'REC1', '--amount', '17', '--dry-run'])[1]
+        plan_hash = dry3['data']['planHash']
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(os.environ, {'ICOST_FOREGROUND': '1'}, clear=False))
+            stack.enter_context(patch('icost_realm.realm_source', return_value=self.realm))
+            stack.enter_context(patch('icost_realm.writer_path', return_value=self.writer))
+            stack.enter_context(patch('icost_realm.app_running', return_value=False))
+            stack.enter_context(patch('icost_realm.run_writer', side_effect=self.fixture.fake_writer))
+            stack.enter_context(patch('icost_realm.now_ms', side_effect=lambda: self.clock[0]))
+            stack.enter_context(patch('icost_realm.time.sleep', return_value=None))
+            stack.enter_context(patch('icost.open_url', side_effect=AssertionError('No real opener permitted')))
+            run_mock = stack.enter_context(patch('icost_realm.subprocess.run'))
+            with redirect_stdout(io.StringIO()) as output:
+                code = icost.main(['record', 'edit', 'REC1', '--amount', '17', '--plan-hash',
+                                   plan_hash, '--confirm', '--restart-app', '--json'],
+                                  reader=self.fixture, opener=self.urls.append, directory=self.directory)
+            self.assertEqual(code, 0, output.getvalue())
+            self.assertEqual(run_mock.call_args.args[0], ['/usr/bin/open', '-b', icost_realm.APP_BUNDLE])
 
 
 if __name__ == '__main__':

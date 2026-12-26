@@ -102,7 +102,7 @@ v0.4–v1.1 通过受控直接 Realm 写入提供简单记录编辑/软删除、
 
 真实账本默认 noCount/noBudget=false；可用 --no-count/--no-budget 显式排除。固定 PoC 测试账本继续名称/ID双匹配、强制排除且仅 CNY、不绑定账户，也不允许转账。统计排除不等于真实资产隔离。
 
-单条新增及 CSV 导入默认向 macOS 官方 opener 传 `-g -j`，请求不激活前台并隐藏启动；无需额外参数，`--background` 保留为兼容选项，CLI 不提供前台启动开关。doctor.writePolicy.launchPolicy=hidden-background 描述此策略。原来的 `-g` 只抑制前台激活；`-j` 不保证隐藏已经可见的窗口，也不能阻止 App 随后自行显示 UI。启动策略不改变意图、URL 内容、request-id 或批次计划，不绕过去重；不额外预启动、不重复投递、不发送后再强制隐藏，也不是无 App 写入/同步能力。查询和预演仍不调用 opener。
+单条新增及 CSV 导入默认向 macOS 官方 opener 传 `-g -j`，请求不激活前台并隐藏启动；无需额外参数，`--background` 保留为兼容选项。需要切到前台时可传 `--foreground` 或设置 `ICOST_FOREGROUND=1`（显式 `--background` 优先于环境变量；同时传 `--background` 与 `--foreground` 返回 `INVALID_ARGUMENTS`）。doctor.writePolicy.launchPolicy=hidden-background 描述此策略。原来的 `-g` 只抑制前台激活；`-j` 不保证隐藏已经可见的窗口，也不能阻止 App 随后自行显示 UI。启动策略不改变意图、URL 内容、request-id 或批次计划，不绕过去重；不额外预启动、不重复投递、不发送后再强制隐藏，也不是无 App 写入/同步能力。查询和预演仍不调用 opener。
 
 ### 单条 data
 
@@ -126,7 +126,7 @@ intent 保留 v1 的 action/requestId/bookId/book/categoryId/category/amount/cur
 
 ## 直接 Realm 写入命令（v0.4）
 
-四项命令都默认 `--dry-run`（不建状态目录、不备份、不调用 writer、不打开 URL），`--confirm` 才执行。`--quit-app` 在写入前优雅退出 iCost 并保持关闭；`--restart-app` 在写入前优雅退出正在运行的 iCost，并在结束时重新启动它（`/usr/bin/open -g -b com.gostraight.smallAccountBook`）以刷新 UI 与上行同步——写入成功后会启动；写入失败但曾退出运行中的 App 时也会重新启动以恢复；App 本来未运行且写入失败时不会启动。iCost 运行中且未传这两个选项时返回 `APP_RUNNING`；进程状态检查失败时按运行中处理（fail-closed）。
+四项命令都默认 `--dry-run`（不建状态目录、不备份、不调用 writer、不打开 URL），`--confirm` 才执行。`--quit-app` 在写入前优雅退出 iCost 并保持关闭；`--restart-app` 在写入前优雅退出正在运行的 iCost，并在结束时默认以 `/usr/bin/open -g -j -b com.gostraight.smallAccountBook` 隐藏后台重新启动它（不抢前台焦点，实机已验证可完成 CloudKit `syncStatus 0→1` 同步；传 `--foreground` 或设置 `ICOST_FOREGROUND=1` 可切到前台启动）以刷新 UI 与上行同步——写入成功后会启动；写入失败但曾退出运行中的 App 时也会重新启动以恢复；App 本来未运行且写入失败时不会启动。iCost 运行中且未传这两个选项时返回 `APP_RUNNING`；进程状态检查失败时按运行中处理（fail-closed）。
 
 ### 确认前检查与备份
 

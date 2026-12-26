@@ -6,6 +6,21 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.0.1] - 2026-12-26
+
+### Changed
+
+- **默认隐藏后台启动与同步**：基于 iCost 4.7.0 实机验证（热/冷启动 `open -g -j` URL Scheme 写入、`--quit-app` + `open -g -j` 重启后 ~7.8s 完成 `syncStatus` `0→1` CloudKit 上行同步，全程保持 `visible=false, frontmost=false` 不抢前台焦点），将直接 Realm 写入的 `--restart-app` 默认启动参数由 `open -g` 统一升级为 `open -g -j`，与 `icost://` URL 派发保持一致的静默后台行为。
+- **显式前台开关（向后兼容）**：为 `record add`、`records import` 及全部直接 Realm 写入命令（`--restart-app`）新增 `--foreground` 开关，并支持环境变量 `ICOST_FOREGROUND=1`（显式 `--background` 仍可覆盖环境变量，同时传 `--background` 与 `--foreground` 返回 `INVALID_ARGUMENTS`）；保留 `--background` 兼容参数。
+- **安装脚本与文档同步**：`scripts/install-writer.sh` 默认 tag 更新为 `v1.0.1`（Release 同步附带经校验的零路径 `icost-realm-writer-macos-arm64` 及 `.sha256`）；同步更新 `README.md`、`docs/CLI_CONTRACT.md` 与 `skills/icost-finance/`。
+
+### Verification
+
+- **实机隐藏后台验证**（仅在保护测试账本 `Agent CLI 测试` + 专用测试账户 `Agent CLI 测试账户` 上执行，随后软删清除、`reconcile` 32/32 账户全平、真实账本/账户 0 变化）：
+  - `open -g -j` URL Scheme 支出写入（热态 & 冷启动退出态）：均在后台成功写入 Realm 且立即读回通过，前台应用无切换，`iCost` 进程保持 `visible=false, frontmost=false`。
+  - `record edit --quit-app` + `open -g -j` 后台重启：不抢前台焦点，~7.8s 内观测到 `syncStatus` 从 `0 → 1` 完成 CloudKit 同步。
+- **离线测试**：227 项 Python 单元测试（含 `open_url` / `launch_app` / `--foreground` / `ICOST_FOREGROUND=1` 覆盖）、25 项 Node 测试、13 项 skill 测试（1 项按环境跳过）及 `npm run check` 全绿。
+
 ## [1.0.0] - 2026-12-26
 
 首个功能完备、通过跨模型盲测的正式版本。汇总此前全部已实现能力并规范版本体系。

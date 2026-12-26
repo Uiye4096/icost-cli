@@ -48,7 +48,7 @@ import uuid
 from icost_currencies import CURRENCY_DIGITS, currency_code
 from icost_reader import IcostError, LIVE_REALM, capture as _raw_capture, digest as _digest
 from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, active_books, active_categories,
-                            amount_text, canonical, date_epoch, resolve)
+                            amount_text, canonical, date_epoch, foreground_env, resolve)
 
 ROOT = Path(__file__).resolve().parent
 WRITER_PATH = ROOT / 'bin' / 'icost-realm-writer'
@@ -301,10 +301,15 @@ def quit_app(timeout: float = 20.0):
     raise IcostError('APP_QUIT_FAILED', 'iCost did not exit after the graceful quit request; stop it manually and retry')
 
 
-def launch_app():
+def launch_app(*, background=None):
+    if background is None:
+        background = not foreground_env()
+    arguments = ['/usr/bin/open']
+    if background:
+        arguments.extend(['-g', '-j'])
+    arguments.extend(['-b', APP_BUNDLE])
     try:
-        subprocess.run(['/usr/bin/open', '-g', '-b', APP_BUNDLE],
-                       capture_output=True, text=True, timeout=20, check=True)
+        subprocess.run(arguments, capture_output=True, text=True, timeout=20, check=True)
     except (OSError, subprocess.SubprocessError) as error:
         raise IcostError('APP_LAUNCH_FAILED', f'Could not relaunch iCost: {error}') from error
 
@@ -2162,7 +2167,10 @@ def _confirm(kind, options, reader, directory, realm_path):
             # restart to refresh the UI/sync. A failed write never launches a new App.
             if options.restart_app and (quit_done or result is not None):
                 try:
-                    launch_app()
+                    if getattr(options, 'foreground', False):
+                        launch_app(background=False)
+                    else:
+                        launch_app()
                     restarted = True
                 except IcostError as error:
                     if result is None:

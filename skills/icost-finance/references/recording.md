@@ -64,4 +64,4 @@ python3 ~/.codex/skills/icost-finance/scripts/finance_helper.py suggest \
 3. `icost account rename <账户ID或名称> --name <新名> --dry-run --json`：活动未归档账户且新名唯一；有活动关联记录时会做同值刷新；建议 `--restart-app`。
 4. `icost account balance-adjust <账户ID或名称> --to <目标> --dry-run --json`：仅 CNY/USD/HKD；生成原生 type=2 锚点并同步账户 price；目标可 0 或负。存在未来日期记录/锚点时拒绝。
 
-核对预演 `changes/warnings/planHash` 后，用相同字段 `--confirm`（可加 `--plan-hash`、`--quit-app` 或 `--restart-app`）。iCost 运行中且未传退出选项会返回 `APP_RUNNING`。确认成功要求 `status=confirmed` 且 `readbackVerified=true`；每次确认前 CLI 自动做全量 Data 备份并返回 `backupPath`。`pending / READBACK_MISMATCH` 不重复写，保留备份并告知用户。未经用户明确授权，不对真实账户/真实历史记录执行直接写入。
+核对预演 `changes/warnings/planHash` 后，用相同字段 `--confirm`（可加 `--plan-hash`、`--quit-app` 或 `--restart-app`；`--restart-app` 与官方 URL 派发均默认 `open -g -j` 后台隐藏启动不抢焦点，需要切前台时加 `--foreground` 或设置 `ICOST_FOREGROUND=1`）。iCost 运行中且未传退出选项会返回 `APP_RUNNING`。确认成功要求 `status=confirmed` 且 `readbackVerified=true`；每次确认前 CLI 自动做全量 Data 备份并返回 `backupPath`。`pending / READBACK_MISMATCH` 不重复写，保留备份并告知用户。未经用户明确授权，不对真实账户/真实历史记录执行直接写入。

@@ -1,6 +1,6 @@
-# icost-cli v1.0.0
+# icost-cli v1.0.1
 
-本机记账 CLI：完整覆盖 iCost 4.7.0 全部 25 张 Realm 业务/系统表（见 [25 表覆盖矩阵](docs/V10_COMPLETE_COVERAGE.md)）。当前为 **v1.0.0**：首个功能完备、跨模型盲测通过的正式版本，版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+本机记账 CLI：完整覆盖 iCost 4.7.0 全部 25 张 Realm 业务/系统表（见 [25 表覆盖矩阵](docs/V10_COMPLETE_COVERAGE.md)）。当前为 **v1.0.1**：在 `v1.0.0` 完整能力基础上，将 `--restart-app` 与官方 URL 派发统一为实机验证通过的 `open -g -j` 默认隐藏后台启动，并提供 `--foreground` / `ICOST_FOREGROUND=1` 显式切前台开关；版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## Requirements / 前提条件
 
@@ -49,7 +49,7 @@ npm test                                # 可选：离线测试（不读真实�
 
 账单助手根据实际表头做字段映射，并非所有银行格式的通用自动解析器；XLSX 文本提取使用当前环境已有的可选 openpyxl，不改变 CLI 仅接收规范 CSV 的边界。脚本只捕获私有快照、分析和准备文件，不发送记账请求。通用 `record edit/delete` 仍不支持跨币转账/手续费等复杂记录改删（请使用各自的 `transfer`/`refund`/`reimburse`/`fee`/`installment` 专用命令）；`account delete` 仅限零余额且无模板/无复杂记录（或仅含纯 `type=2` 锚点并传 `--delete-anchors`）的账户；直接 Realm 写的边界见 [V04_REALM_WRITES](docs/V04_REALM_WRITES.md)、[V06_TAGS_CATEGORIES_ACCOUNTS](docs/V06_TAGS_CATEGORIES_ACCOUNTS.md)、[V07_SAVING_ARCHIVE_DEBT](docs/V07_SAVING_ARCHIVE_DEBT.md) 与 [V11_INSTALLMENTS](docs/V11_INSTALLMENTS.md)。
 
-技能结构校验、13 项离线行为测试（1 项按环境跳过）、已安装入口的核对/CSV 导出验证及项目语法检查通过；账户候选还用已有本机快照验证过。当前全量测试覆盖 224 项 Python 单元测试、25 项 Node 测试与 13 项 skill 测试，另有 8 个可选隔离克隆集成测试文件（`test_v04_clone_integration.py` 至 `test_v11_clone_integration.py`）；真实写入只在专用测试账户/测试账本/临时实体进行，没有触碰原真实账户与真实记录。
+技能结构校验、13 项离线行为测试（1 项按环境跳过）、已安装入口的核对/CSV 导出验证及项目语法检查通过；账户候选还用已有本机快照验证过。当前全量测试覆盖 227 项 Python 单元测试、25 项 Node 测试与 13 项 skill 测试，另有 8 个可选隔离克隆集成测试文件（`test_v04_clone_integration.py` 至 `test_v11_clone_integration.py`）；真实写入只在专用测试账户/测试账本/临时实体进行，没有触碰原真实账户与真实记录。
 
 ## 安装与检查
 
@@ -73,15 +73,15 @@ ICOST_CLONE_REALM=/path/to/clone/Data/Library/'Application Support'/default.real
 **方式 A：一键下载 GitHub Release 预编译二进制（推荐）**
 
 ```sh
-./scripts/install-writer.sh          # 下载 v1.0.0 Release 资产到 bin/icost-realm-writer 并 chmod +x
+./scripts/install-writer.sh          # 下载 v1.0.1 Release 资产到 bin/icost-realm-writer 并 chmod +x
 # 或手动下载：
 curl -fL -o bin/icost-realm-writer \
-  https://github.com/Uiye4096/icost-cli/releases/download/v1.0.0/icost-realm-writer-macos-arm64
+  https://github.com/Uiye4096/icost-cli/releases/download/v1.0.1/icost-realm-writer-macos-arm64
 chmod +x bin/icost-realm-writer
 ./bin/icost doctor --json            # 确认 doctor 正常（可读性与写策略）；写命令 dry-run 会报告 writer 可用性
 ```
 
-`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.0`）、`--dest <path>`（默认 `bin/icost-realm-writer`）与 `--sha256 <hex>`（可选校验下载文件）。若对应 Release 尚未上传该附件，脚本会失败并提示改用方式 B。
+`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.1`）、`--dest <path>`（默认 `bin/icost-realm-writer`）与 `--sha256 <hex>`（可选校验下载文件）。若对应 Release 尚未上传该附件，脚本会失败并提示改用方式 B。
 
 **方式 B：从源码本地编译**
 
@@ -155,7 +155,7 @@ export REALM_CORE_BUILD=/path/to/realm-core-13.22.0/build
 - 日期用 YYYY-MM-DD，时间用 HH:mm；时间必须同时提供日期。转账两者必填，避免 iCost 4.7.0 缺省日期异常；CSV 已有必填日期及缺省 00:00 的规则。URL 转成官方 yyyy.MM.dd 格式。收支无日期时仍由应用决定时间，CLI 不承诺核验未指定时间，也不在重试时生成新的“今天”意图。
 - 即使按 ID 选择，URL 使用的账本、分类、账户名称也必须唯一，包含非活动同名项。账户非空 preferBookKey 还必须包含目标账本 ID；不能忽略账本可用范围。iCost 官方 URL 按名称路由，CLI 不能假装支持按 ID 原子提交。
 - 将 `--dry-run` 换成 `--confirm` 才发送；两者互斥。绑定真实账户或转账可能影响真实资产，统计排除 flags 不是资产隔离。
-- 单条记账和 CSV 导入**默认通过 `open -g -j` 请求隐藏启动且不切前台**，无需额外参数；`--background` 只保留兼容，没有前台启动的 CLI 开关。查询/预演不启动 App。`-j` 针对启动，不保证隐藏已经可见的窗口，也不能阻止 iCost 自身随后显示 UI。它仍依赖 iCost 处理官方 URL，不是无进程同步；不改变记账意图或 request-id 去重规则。
+- 单条记账和 CSV 导入**默认通过 `open -g -j` 请求隐藏启动且不切前台**，无需额外参数；`--background` 保留兼容。需要切到前台时可传 `--foreground` 或设置环境变量 `ICOST_FOREGROUND=1`（显式 `--background` 优先于环境变量；同时传 `--background` 与 `--foreground` 返回 `INVALID_ARGUMENTS`）。查询/预演不启动 App。`-j` 针对启动，不保证隐藏已经可见的窗口，也不能阻止 iCost 自身随后显示 UI。它仍依赖 iCost 处理官方 URL，不是无进程同步；不改变记账意图或 request-id 去重规则。
 
 ## 直接 Realm 写入
 
@@ -186,7 +186,7 @@ export REALM_CORE_BUILD=/path/to/realm-core-13.22.0/build
 - 只接受普通 type 0/1 记录；转账、type=2 锚点、报销/退款、分期、手续费/优惠、自动记账、from/to 关联等复杂记录直接拒绝，必须回到 iCost App 处理。
 - `record edit --account` 要求目标账户活动、未归档、未隐藏、可入账、**目标账户币种等于编辑后币种**且账本范围包含目标账本；`--clear-account` 清空账户引用。记录可留在原账户上改用其它币种（跨币种记录）：`--rate NUM` 表示 1 单位记录币种 = NUM 单位账户币种（无账户时为 CNY）；不传时读取同一快照的最新 `ICCurrencyModel` CNY `defaultRates`（表过旧会在 warnings 提示）。`rates` 按真实账本协议写 `{"CNY":{...}}` 与（账户非 CNY 时）`{账户币种:{...}}`；改回 CNY 写 `{"CNY":{"CNY":1}}`；跨币种记录单独传 `--rate` 可更新汇率。dry-run/confirm 的 `exchangeRate` 展示汇率来源、数值与折算，`accountImpact` 以 `ROUND_HALF_EVEN`（实机验证）给出 `projectedRawPrice`，但直接写入不修改账户余额，iCost 打开/同步后重算。非法/<=0/NaN 汇率返回 `INVALID_RATE`，同币传 `--rate` 返回 `RATE_NOT_APPLICABLE`，缺可用汇率返回 `UNSUPPORTED_CURRENCY`，绝不静默 1:1；不自动换汇或转账。
 - 改名要求 1..100 字符、无控制字符、不与任何其它账户同名（含隐藏/归档），只允许活动未归档账户；存在活动关联记录时可对其 price 做同值触碰以触发刷新，否则给出警告，建议 `--restart-app`。预演与确认可传账户 ID 或唯一旧名称；写入后读回固定使用账户 pKey。
-- `--restart-app` 在写入前优雅退出正在运行的 iCost，并在结束时（写入成功，或写入失败但曾退出运行中的 App）重新启动；App 本来未运行且写入失败时不会启动它。
+- `--restart-app` 在写入前优雅退出正在运行的 iCost，并在结束时（写入成功，或写入失败但曾退出运行中的 App）默认以 `/usr/bin/open -g -j -b com.gostraight.smallAccountBook` 隐藏后台重启（不抢前台焦点，实机已验证可完成 CloudKit `syncStatus 0→1` 同步）；需要切前台时可加 `--foreground` 或设置 `ICOST_FOREGROUND=1`；App 本来未运行且写入失败时不会启动它。
 - 余额调整只对 CNY/USD/HKD（已观察到的 `Adjust the amount/debt to ...` 备注符号）开放；目标可为 0 或负数，`-0` / `-0.00` 规范化为正零（备注 `Adjust the amount to ¥0.00`）；锚点 pKey 由计划内容确定性派生，预演与确认显示同一 ID；存在未来日期记录/锚点或锁值不可解析时拒绝。锚点会固定该时刻余额，之前记录不再改变当前余额（iCost 自身语义）。
 - 写入边界与实机证据见 [V04_REALM_WRITES](docs/V04_REALM_WRITES.md)；跨币种 rates 协议、汇率语义与实测见 [V05_CROSS_CURRENCY_RATES](docs/V05_CROSS_CURRENCY_RATES.md)。`doctor.writePolicy.directRealmWrites` 列出四项能力的 live-verified 状态、字段、限制与未暴露操作；`accountManagement` 中 `write=false`/`officialUrlWrite=false` 表示旧 `accounts` 子命令无写入口，账户写入仅通过 `directRealmAccountCommands` 列出的 `account rename` / `account balance-adjust`。`doctor` 始终读取 live Realm 的只读副本，不受 `ICOST_REALM_PATH` 影响（该变量只重定向写入命令与克隆测试）。
 

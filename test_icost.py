@@ -4,6 +4,7 @@ from contextlib import closing, redirect_stdout
 from decimal import Decimal
 import io
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -366,25 +367,73 @@ class CliTests(unittest.TestCase):
                 REAL_OPEN_URL('icost://expense?amount=0.01', background=background)
                 self.assertEqual(run.call_args.args[0], ['/usr/bin/open', *expected, '-b',
                     'com.gostraight.smallAccountBook', 'icost://expense?amount=0.01'])
-        with patch('icost.subprocess.run') as run:
+        with patch.dict(os.environ, {}, clear=False), patch('icost.subprocess.run') as run:
+            os.environ.pop('ICOST_FOREGROUND', None)
             REAL_OPEN_URL('icost://asset_main')
             self.assertEqual(run.call_args.args[0][:3], ['/usr/bin/open', '-g', '-j'])
+        with patch.dict(os.environ, {'ICOST_FOREGROUND': '1'}), patch('icost.subprocess.run') as run:
+            REAL_OPEN_URL('icost://asset_main')
+            self.assertEqual(run.call_args.args[0], ['/usr/bin/open', '-b',
+                'com.gostraight.smallAccountBook', 'icost://asset_main'])
         for extra in ([], ['--background']):
-            self.assertTrue(icost.parser().parse_args(['record', 'add', '--book', 'offline',
-                '--amount', '0.01', '--request-id', 'offline-background', *extra]).background)
-            self.assertTrue(icost.parser().parse_args(['records', 'import', '--file', 'offline.csv',
-                '--batch-id', 'offline', *extra]).background)
+            parsed_add = icost.parser().parse_args(['record', 'add', '--book', 'offline',
+                '--amount', '0.01', '--request-id', 'offline-background', *extra])
+            self.assertTrue(parsed_add.background)
+            self.assertFalse(parsed_add.foreground)
+            parsed_imp = icost.parser().parse_args(['records', 'import', '--file', 'offline.csv',
+                '--batch-id', 'offline', *extra])
+            self.assertTrue(parsed_imp.background)
+            self.assertFalse(parsed_imp.foreground)
+        self.assertTrue(icost.parser().parse_args(['record', 'add', '--book', 'offline',
+            '--amount', '0.01', '--request-id', 'offline-fg', '--foreground']).foreground)
+        self.assertTrue(icost.parser().parse_args(['records', 'import', '--file', 'offline.csv',
+            '--batch-id', 'offline', '--foreground']).foreground)
 
     def test_default_cli_confirmation_uses_hidden_opener(self):
         for index, extra in enumerate(([], ['--background'])):
-            with self.subTest(extra=extra), patch('icost.open_url', REAL_OPEN_URL), \
+            with self.subTest(extra=extra), patch.dict(os.environ, {}, clear=False), \
+                    patch('icost.open_url', REAL_OPEN_URL), \
                     patch('icost.subprocess.run') as run, redirect_stdout(io.StringIO()):
+                os.environ.pop('ICOST_FOREGROUND', None)
                 code = icost.main(self.write_args() + ['--confirm', '--json', *extra],
                                   reader=self.reader, directory=self.directory / str(index))
             self.assertEqual(code, 2)  # Mock does not create a record; pending is expected.
             run.assert_called_once()
             self.assertEqual(run.call_args.args[0][:5],
                              ['/usr/bin/open', '-g', '-j', '-b', 'com.gostraight.smallAccountBook'])
+
+    def test_foreground_flag_and_env_override_hidden_opener(self):
+        with patch('icost.open_url', REAL_OPEN_URL), \
+                patch('icost.subprocess.run') as run, redirect_stdout(io.StringIO()):
+            code = icost.main(self.write_args() + ['--confirm', '--foreground', '--json'],
+                              reader=self.reader, directory=self.directory / 'fg')
+        self.assertEqual(code, 2)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][:3], ['/usr/bin/open', '-b', 'com.gostraight.smallAccountBook'])
+
+        with patch.dict(os.environ, {'ICOST_FOREGROUND': '1'}), \
+                patch('icost.open_url', REAL_OPEN_URL), \
+                patch('icost.subprocess.run') as run, redirect_stdout(io.StringIO()):
+            code = icost.main(self.write_args() + ['--confirm', '--json'],
+                              reader=self.reader, directory=self.directory / 'env-fg')
+        self.assertEqual(code, 2)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][:3], ['/usr/bin/open', '-b', 'com.gostraight.smallAccountBook'])
+
+        with patch.dict(os.environ, {'ICOST_FOREGROUND': '1'}), \
+                patch('icost.open_url', REAL_OPEN_URL), \
+                patch('icost.subprocess.run') as run, redirect_stdout(io.StringIO()):
+            code = icost.main(self.write_args() + ['--confirm', '--background', '--json'],
+                              reader=self.reader, directory=self.directory / 'explicit-bg')
+        self.assertEqual(code, 2)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][:5],
+                         ['/usr/bin/open', '-g', '-j', '-b', 'com.gostraight.smallAccountBook'])
+
+        with redirect_stdout(io.StringIO()) as output:
+            code = icost.main(self.write_args() + ['--background', '--foreground', '--json'],
+                              reader=self.reader, directory=self.directory / 'conflict')
+        self.assertEqual((code, json.loads(output.getvalue())['code']), (1, 'INVALID_ARGUMENTS'))
 
     def setUp(self):
         self.reader = FixtureReader()

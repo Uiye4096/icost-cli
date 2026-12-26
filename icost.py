@@ -19,7 +19,8 @@ from icost_currencies import CURRENCY_DIGITS, currency_code, currency_items
 
 from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, request_id, amount_text, date_epoch,
                             resolve, active_books, active_categories, canonical,
-                            validate_write_options, marker, prepare, matching_record)
+                            validate_write_options, marker, prepare, matching_record,
+                            foreground_env)
 
 API_VERSION = 2
 STORE_ID = 0x49434F53
@@ -134,7 +135,9 @@ def show_operation(identity, directory):
             'recordId': row['record_id'], 'lastError': row['last_error']}
 
 
-def open_url(url, *, background=True):
+def open_url(url, *, background=None):
+    if background is None:
+        background = not foreground_env()
     arguments = ['/usr/bin/open']
     if background:
         arguments.extend(['-g', '-j'])
@@ -242,6 +245,7 @@ def parser():
             batch.add_argument('--batch-id', required=True)
             batch.add_argument('--plan-hash')
             batch.add_argument('--background', action='store_true', default=True, help='Compatibility option: hidden background launch is already the default')
+            batch.add_argument('--foreground', action='store_true', help='Bring iCost to the foreground instead of launching hidden in the background')
             mode = batch.add_mutually_exclusive_group()
             mode.add_argument('--confirm', action='store_true')
             mode.add_argument('--dry-run', action='store_true')
@@ -261,6 +265,7 @@ def parser():
     add.add_argument('--currency', default='CNY')
     add.add_argument('--note', default='')
     add.add_argument('--background', action='store_true', default=True, help='Compatibility option: hidden background launch is already the default')
+    add.add_argument('--foreground', action='store_true', help='Bring iCost to the foreground instead of launching hidden in the background')
     mode = add.add_mutually_exclusive_group()
     mode.add_argument('--dry-run', action='store_true')
     mode.add_argument('--confirm', action='store_true')
@@ -270,7 +275,8 @@ def parser():
         mode.add_argument('--confirm', action='store_true')
         target.add_argument('--plan-hash', help='Optional dry-run plan hash binding the current state')
         target.add_argument('--quit-app', action='store_true', help='Gracefully quit iCost before writing; leave it closed')
-        target.add_argument('--restart-app', action='store_true', help='Gracefully quit iCost before writing and relaunch it afterwards to refresh UI/sync')
+        target.add_argument('--restart-app', action='store_true', help='Gracefully quit iCost before writing and relaunch it afterwards in hidden background to refresh UI/sync')
+        target.add_argument('--foreground', action='store_true', help='Bring iCost to the foreground when --restart-app launches it (default: hidden background)')
     edit = writes.add_parser('edit', help='Edit a plain type 0/1 record via the guarded Realm writer; defaults to dry-run')
     edit.add_argument('record_id', help='Stable record ID (pKey)')
     for name in ('amount', 'category', 'note', 'date', 'time', 'book', 'account', 'currency'):
@@ -1755,6 +1761,8 @@ def execute(options, reader, opener, directory):
 def main(argv=None, *, reader=None, opener=None, directory=None):
     arguments = list(sys.argv[1:] if argv is None else argv)
     json_output = '--json' in arguments
+    explicit_background = '--background' in arguments
+    explicit_foreground = '--foreground' in arguments
     arguments = [arg for arg in arguments if arg != '--json']
     attempted = delivered = False
     options = None
@@ -1763,13 +1771,20 @@ def main(argv=None, *, reader=None, opener=None, directory=None):
         nonlocal attempted, delivered
         attempted = True
         if opener is None:
-            open_url(url)
+            if getattr(options, 'foreground', False):
+                open_url(url, background=False)
+            elif explicit_background:
+                open_url(url, background=True)
+            else:
+                open_url(url)
         else:
             opener(url)
         delivered = True
 
     try:
         options = parser().parse_args(arguments)
+        if explicit_background and explicit_foreground:
+            raise IcostError('INVALID_ARGUMENTS', 'Use either --background or --foreground, not both')
         result = execute(options, capture if reader is None else reader, dispatch,
                          state_directory() if directory is None else Path(directory))
         code = 2 if result['status'] == 'pending' else 0

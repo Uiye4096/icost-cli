@@ -1,6 +1,7 @@
 """Validate official iCost URL requests and verify complete readback intents."""
 import datetime as dt
 from decimal import Decimal, InvalidOperation, localcontext
+import os
 import re
 from urllib.parse import quote, urlencode
 from zoneinfo import ZoneInfo
@@ -14,6 +15,10 @@ TIMEZONE = ZoneInfo('Asia/Shanghai')
 # iCost 4.7.0 URL handler: outcome XOR 1; transfer setter writes 3, not 2.
 RECORD_TYPES = {'expense': 0, 'income': 1, 'transfer': 3}
 MAX_RECORD_TAGS = 8
+
+
+def foreground_env():
+    return os.environ.get('ICOST_FOREGROUND', '').strip().lower() in ('1', 'true', 'yes', 'on')
 
 
 def requested_tag_selectors(options):
