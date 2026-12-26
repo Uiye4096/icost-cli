@@ -1,6 +1,6 @@
-# icost-cli v1.0.2
+# icost-cli v1.0.3
 
-本机记账 CLI：完整覆盖 iCost 4.7.0 全部 25 张 Realm 业务/系统表（见 [25 表覆盖矩阵](docs/V10_COMPLETE_COVERAGE.md)）。当前为 **v1.0.2**：在 `v1.0.1` 默认隐藏后台启动与全生命周期能力基础上，补齐对 iCost 内置「默认账本」（`ICMutipleBookDefaultStyleModel` + `mutipleBookPkey == null/""`）的完整支持，支持 `books list/show default`、`records list --book default` / `--all-books`、`categories list --book default`、`budget/record add/records import/record edit --book default`；版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+本机记账 CLI：完整覆盖 iCost 4.7.0 全部 25 张 Realm 业务/系统表（见 [25 表覆盖矩阵](docs/V10_COMPLETE_COVERAGE.md)）。当前为 **v1.0.3**：在 `v1.0.2` 内置默认账本与 `--all-books` 完整支持的基础上，安全放开 `record edit` / `record delete` 对独立 `cancelled_like`（`type=0, claimStatusType=0`）`claimId` 残留及合法 `fromAccountId` 支出记录的支持（保留 `claimId` 元数据，换/清账户时同步 `fromAccountID`）；版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## Requirements / 前提条件
 
@@ -73,15 +73,15 @@ ICOST_CLONE_REALM=/path/to/clone/Data/Library/'Application Support'/default.real
 **方式 A：一键下载 GitHub Release 预编译二进制（推荐）**
 
 ```sh
-./scripts/install-writer.sh          # 下载 v1.0.2 Release 资产到 bin/icost-realm-writer 并 chmod +x
+./scripts/install-writer.sh          # 下载 v1.0.3 Release 资产到 bin/icost-realm-writer 并 chmod +x
 # 或手动下载：
 curl -fL -o bin/icost-realm-writer \
-  https://github.com/Uiye4096/icost-cli/releases/download/v1.0.2/icost-realm-writer-macos-arm64
+  https://github.com/Uiye4096/icost-cli/releases/download/v1.0.3/icost-realm-writer-macos-arm64
 chmod +x bin/icost-realm-writer
 ./bin/icost doctor --json            # 确认 doctor 正常（可读性与写策略）；写命令 dry-run 会报告 writer 可用性
 ```
 
-`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.2`）、`--dest <path>`（默认 `bin/icost-realm-writer`）与 `--sha256 <hex>`（可选校验下载文件）。若对应 Release 尚未上传该附件，脚本会失败并提示改用方式 B。
+`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.3`）、`--dest <path>`（默认 `bin/icost-realm-writer`）与 `--sha256 <hex>`（可选校验下载文件）。若对应 Release 尚未上传该附件，脚本会失败并提示改用方式 B。
 
 **方式 B：从源码本地编译**
 
@@ -185,7 +185,7 @@ export REALM_CORE_BUILD=/path/to/realm-core-13.22.0/build
 ./bin/icost account balance-adjust '<账户ID或唯一名称>' --to 1234.56 --dry-run --json
 ```
 
-- 只接受普通 type 0/1 记录；转账、type=2 锚点、报销/退款、分期、手续费/优惠、自动记账、from/to 关联等复杂记录直接拒绝，必须回到 iCost App 处理。
+- 接受普通 type 0/1 记录，以及独立的 `cancelled_like` 历史报销残留 `type=0` 支出（`claimStatusType=0`、`isCustomClaim=false`、`realClaimPrice` 为空、无其他活跃同 `claimId` 成员）与合法 `fromAccountId` 支出（`toAccountId` 为空且 `fromAccountId == accountId` 或 `accountId` 为空；`--account`/`--clear-account` 变更账户时同步更新 `fromAccountID` 并保持 `claimId` 元数据不变）；转账、type=2 锚点、活跃/部分/已结清报销（`type=4` 或 `claimStatusType != 0`）、退款、分期、手续费/优惠、自动记账、`toAccountId` 或冲突 `fromAccountId` 等复杂记录直接拒绝，必须回到 iCost App 处理。
 - `record edit --account` 要求目标账户活动、未归档、未隐藏、可入账、**目标账户币种等于编辑后币种**且账本范围包含目标账本；`--clear-account` 清空账户引用。记录可留在原账户上改用其它币种（跨币种记录）：`--rate NUM` 表示 1 单位记录币种 = NUM 单位账户币种（无账户时为 CNY）；不传时读取同一快照的最新 `ICCurrencyModel` CNY `defaultRates`（表过旧会在 warnings 提示）。`rates` 按真实账本协议写 `{"CNY":{...}}` 与（账户非 CNY 时）`{账户币种:{...}}`；改回 CNY 写 `{"CNY":{"CNY":1}}`；跨币种记录单独传 `--rate` 可更新汇率。dry-run/confirm 的 `exchangeRate` 展示汇率来源、数值与折算，`accountImpact` 以 `ROUND_HALF_EVEN`（实机验证）给出 `projectedRawPrice`，但直接写入不修改账户余额，iCost 打开/同步后重算。非法/<=0/NaN 汇率返回 `INVALID_RATE`，同币传 `--rate` 返回 `RATE_NOT_APPLICABLE`，缺可用汇率返回 `UNSUPPORTED_CURRENCY`，绝不静默 1:1；不自动换汇或转账。
 - 改名要求 1..100 字符、无控制字符、不与任何其它账户同名（含隐藏/归档），只允许活动未归档账户；存在活动关联记录时可对其 price 做同值触碰以触发刷新，否则给出警告，建议 `--restart-app`。预演与确认可传账户 ID 或唯一旧名称；写入后读回固定使用账户 pKey。
 - `--restart-app` 在写入前优雅退出正在运行的 iCost，并在结束时（写入成功，或写入失败但曾退出运行中的 App）默认以 `/usr/bin/open -g -j -b com.gostraight.smallAccountBook` 隐藏后台重启（不抢前台焦点，实机已验证可完成 CloudKit `syncStatus 0→1` 同步）；需要切前台时可加 `--foreground` 或设置 `ICOST_FOREGROUND=1`；App 本来未运行且写入失败时不会启动它。

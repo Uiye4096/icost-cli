@@ -180,8 +180,10 @@ REMARK_SYMBOLS = {'CNY': '¥', 'USD': '$', 'HKD': 'HK$'}
 MARKER_RE = re.compile(r'^(icost-cli:[A-Za-z0-9_-]{1,64})(?:\n|$)')
 
 # Fields that mark a record as linked / complex rather than a plain type 0/1 record.
+# Note: claimId on standalone cancelled_like type=0 (claimStatusType=0) expenses is
+# evaluated separately in ensure_simple_record() so historical cancelled claims can be edited safely.
 LINKED_CONTEXT_FIELDS = (
-    'claimId', 'refundRelatedPkey', 'feeRelatedPkey', 'discountRelatedPkey',
+    'refundRelatedPkey', 'feeRelatedPkey', 'discountRelatedPkey',
     'installmentPKey', 'originalInstallmentPKey', 'combinationRelatedPkey',
     'autoAccountKey', 'extraPrice',
 )
@@ -856,7 +858,8 @@ def _record_core(rec):
         'id': rec.get('id'), 'bookId': rec.get('bookId'), 'categoryId': rec.get('categoryId'),
         'categoryIconTitle': rec.get('categoryIconTitle'), 'categoryIconName': rec.get('categoryIconName'),
         'amount': rec.get('amount'), 'currency': rec.get('currency'), 'rates': rec.get('rates'),
-        'accountId': rec.get('accountId') or None, 'remark': rec.get('remark'),
+        'accountId': rec.get('accountId') or None, 'fromAccountId': rec.get('fromAccountId') or None,
+        'remark': rec.get('remark'),
         'timestamp': rec.get('timestamp'), 'type': rec.get('type'), 'status': rec.get('status'),
         'noCount': rec.get('noCount'), 'noBudget': rec.get('noBudget'), 'modifyTp': rec.get('modifyTp'),
         'discountPrice': (rec.get('discountPrice') if 'discountPrice' in rec
@@ -878,14 +881,30 @@ def _account_core(account):
     }
 
 
-def ensure_simple_record(rec, action: str):
+def ensure_simple_record(rec, action: str, *, claim_group: list[dict] | None = None):
     code = f'{action.upper()}_UNSUPPORTED_RECORD'
     if rec.get('type') not in (0, 1):
         raise IcostError(code, 'Only plain type 0 (expense) / 1 (income) records can be changed directly; '
                                'transfers, balance anchors and claim/reimbursement records require the App')
     context = rec.get('financialContext') or {}
-    if rec.get('fromAccountId') not in (None, '') or rec.get('toAccountId') not in (None, ''):
+    if rec.get('toAccountId') not in (None, ''):
         raise IcostError(code, 'Record carries from/to account linkage')
+    from_acct = rec.get('fromAccountId') or None
+    acct_id = rec.get('accountId') or None
+    if from_acct is not None:
+        if rec.get('type') != 0:
+            raise IcostError(code, 'Record carries from/to account linkage')
+        if acct_id is not None and from_acct != acct_id:
+            raise IcostError(code, 'Record carries mismatched fromAccountId linkage; handle it in the iCost App')
+    if context.get('claimId') not in (None, ''):
+        if rec.get('type') != 0:
+            raise IcostError(code, 'Record carries linked context field claimId; handle it in the iCost App')
+        if context.get('realClaimPrice') not in (None, ''):
+            raise IcostError(code, 'Record carries linked context field realClaimPrice; handle it in the iCost App')
+        if claim_group is not None:
+            active_others = [m for m in claim_group if m.get('status') in (0, 1) and m.get('id') != rec.get('id')]
+            if active_others:
+                raise IcostError(code, 'Record shares claimId with active reimbursement records; handle it in the iCost App')
     for field in LINKED_CONTEXT_FIELDS:
         if context.get(field) not in (None, ''):
             raise IcostError(code, f'Record carries linked context field {field}; handle it in the iCost App')
@@ -1261,6 +1280,8 @@ def _changed_record_fields(before, after):
         changed['typeIconName'] = after.get('categoryIconName')
     if (before.get('accountId') or None) != (after.get('accountId') or None):
         changed['accountID'] = after.get('accountId')
+    if (before.get('fromAccountId') or None) != (after.get('fromAccountId') or None):
+        changed['fromAccountID'] = after.get('fromAccountId')
     if before.get('currency') != after.get('currency'):
         changed['currency'] = after.get('currency')
     if before.get('rates') != after.get('rates'):
@@ -1508,7 +1529,7 @@ def _plan_record_edit(options, ctx):
         raise IcostError('NOT_FOUND', 'No record exists for that stable ID in the fresh snapshot')
     if rec.get('status') not in (0, 1):
         raise IcostError('RECORD_NOT_ACTIVE', 'Only active records (status 0/1) can be edited; this record is deleted or unknown')
-    ensure_simple_record(rec, 'edit')
+    ensure_simple_record(rec, 'edit', claim_group=ctx.get('claimGroup'))
 
     if not any([options.amount is not None, options.category is not None, options.note is not None,
                 options.date is not None, options.time is not None, options.book is not None,
@@ -1660,6 +1681,8 @@ def _plan_record_edit(options, ctx):
         'amount': amount, 'currency': currency, 'rates': rates, 'accountId': account_id,
         'remark': remark, 'timestamp': timestamp,
     })
+    if old_account_id != account_id and rec.get('fromAccountId') not in (None, ''):
+        after['fromAccountId'] = account_id if account_id is not None else None
     extra_warnings = []
     has_tag_option = any([getattr(options, 'tags', None) is not None, bool(getattr(options, 'add_tag', None)),
                           bool(getattr(options, 'remove_tag', None)), bool(getattr(options, 'remove_tag_key', None)),
@@ -1722,22 +1745,39 @@ def _plan_record_edit(options, ctx):
     sets['modifyTp'] = now
     sets['syncStatus'] = 0
     expectations = _record_lock_fields(rec)
+    if 'fromAccountID' in sets:
+        expectations['fromAccountID'] = rec.get('fromAccountId')
+        writer_block = {'op': 'tx', 'ops': [tx_update('ICRecordModel', rec['id'], expectations, sets)]}
+    else:
+        writer_block = {'op': 'update',
+                        'args': ['--class', 'ICRecordModel', '--pKey', rec['id'],
+                                 *_typed_flags('expect', expectations, RECORD_FIELD_TYPES),
+                                 *_typed_flags('set', sets, RECORD_FIELD_TYPES)]}
     before_core = _record_core(rec)
     after_core = _record_core(after)
     payload = {'kind': 'record-edit', 'targetId': rec['id'], 'before': before_core, 'after': after_core}
-    return {
+    plan = {
         'kind': 'record-edit', 'targetId': rec['id'], 'target': {'type': 'record', 'id': rec['id']},
         'planHash': _plan_hash(payload), 'before': before, 'after': after_display,
         'changes': _changes_list(before, after_display),
         'warnings': _edit_warnings(options, rec, after, exchange, impact, new_account_currency, now,
                                    new_account.get('title') if new_account else None) + extra_warnings,
         'exchangeRate': exchange, 'accountImpact': impact,
-        'writer': {'op': 'update',
-                   'args': ['--class', 'ICRecordModel', '--pKey', rec['id'],
-                            *_typed_flags('expect', expectations, RECORD_FIELD_TYPES), *_typed_flags('set', sets, RECORD_FIELD_TYPES)]},
+        'writer': writer_block,
         'checkRecord': {**after_display, 'timestamp': timestamp},
         'afterProjection': after_display,
     }
+    if 'fromAccountID' in sets:
+        plan['expectFromAccountId'] = after.get('fromAccountId')
+    rec_ctx = rec.get('financialContext') or {}
+    if rec_ctx.get('claimId') not in (None, ''):
+        plan['preserveClaimContext'] = {
+            'claimId': rec_ctx.get('claimId'),
+            'claimStatusType': rec_ctx.get('claimStatusType') or 0,
+            'realClaimPrice': rec_ctx.get('realClaimPrice'),
+            'isCustomClaim': bool(rec_ctx.get('isCustomClaim')),
+        }
+    return plan
 
 
 def _edit_warnings(options, rec, after, exchange=None, impact=None, account_currency=None, now=None,
@@ -1773,6 +1813,13 @@ def _edit_warnings(options, rec, after, exchange=None, impact=None, account_curr
         warnings.append('Moving the record to another book changes book statistics')
     if _marker_prefix(rec.get('remark')):
         warnings.append('The existing icost-cli request marker is preserved at the start of the remark')
+    if (rec.get('financialContext') or {}).get('claimId') not in (None, ''):
+        warnings.append('Record retains historical claimId (claimStatusType=0); claim metadata is preserved unchanged')
+    if (rec.get('fromAccountId') or None) != (after.get('fromAccountId') or None):
+        if after.get('fromAccountId'):
+            warnings.append('Legacy fromAccountID on this type=0 expense was synced with the new accountID')
+        else:
+            warnings.append('Legacy fromAccountID on this type=0 expense was cleared with --clear-account')
     return warnings
 def _plan_record_delete(options, ctx):
     rec = ctx['record']
@@ -1780,7 +1827,7 @@ def _plan_record_delete(options, ctx):
         raise IcostError('NOT_FOUND', 'No record exists for that stable ID in the fresh snapshot')
     if rec.get('status') not in (0, 1):
         raise IcostError('RECORD_NOT_ACTIVE', 'Only active records (status 0/1) can be soft-deleted; this record is already deleted or unknown')
-    ensure_simple_record(rec, 'delete')
+    ensure_simple_record(rec, 'delete', claim_group=ctx.get('claimGroup'))
     before = project_record(rec, ctx)
     now = now_ms()
     after = dict(before)
@@ -2018,7 +2065,24 @@ def _verify_readback(plan, rb_resp):
         actual = project_record(rec, data) if rec else None
         expected = plan['checkRecord']
         ok, diffs = _verify_record_after(expected, actual)
-        return ok, {'record': actual}, diffs
+        if 'expectFromAccountId' in plan:
+            exp_from = plan['expectFromAccountId'] or None
+            got_from = (rec.get('fromAccountId') or None) if rec else None
+            if exp_from != got_from:
+                diffs.append({'field': 'fromAccountId', 'expected': exp_from, 'actual': got_from})
+        if 'preserveClaimContext' in plan and rec is not None:
+            fc = rec.get('financialContext') or {}
+            for cfield, cexp in plan['preserveClaimContext'].items():
+                if cfield == 'claimStatusType':
+                    cgot = fc.get(cfield) or 0
+                elif cfield == 'isCustomClaim':
+                    cgot = bool(fc.get(cfield))
+                else:
+                    cgot = fc.get(cfield) or None
+                    cexp = cexp or None
+                if cexp != cgot:
+                    diffs.append({'field': f'financialContext.{cfield}', 'expected': cexp, 'actual': cgot})
+        return not diffs, {'record': actual}, diffs
     if kind == 'account-rename':
         account = data.get('account')
         actual_account = project_account({'account': account}) if account else None

@@ -3,6 +3,7 @@
 No live Realm, no live iCost app, no URL openers: a fake writeContext reader,
 a fake Realm writer, and patch-injected app lifecycle hooks are used.
 """
+import base64
 from contextlib import ExitStack, redirect_stdout
 import copy
 import hashlib
@@ -111,10 +112,19 @@ class RealmFixture:
                                     categoryIconTitle='金额调整', categoryIconName='金额调整',
                                     remark='Adjust the amount to ¥0'))
         self.add_record(self.record('REC-CLAIM', financialContext={'claimStatusType': 1, 'claimId': 'claim-1'}))
+        self.add_record(self.record('REC-CLAIM-PARTIAL', financialContext={'claimStatusType': 3, 'claimId': 'claim-3'}))
+        self.add_record(self.record('REC-CLAIM-SHARED', financialContext={'claimStatusType': 0, 'claimId': 'claim-shared'}))
+        self.add_record(self.record('REC-CLAIM-SHARED-4', type=4, financialContext={'claimStatusType': 1, 'claimId': 'claim-shared'}))
+        self.add_record(self.record('REC-INCOME-CLAIM', type=1, financialContext={'claimStatusType': 0, 'claimId': 'claim-inc'}))
+        self.add_record(self.record('REC-CANCELLED-CLAIM', fromAccountId='acc-cny',
+                                    financialContext={'claimStatusType': 0, 'claimId': 'CLM-CANC', 'isCustomClaim': False, 'realClaimPrice': None}))
         self.add_record(self.record('REC-REFUND', financialContext={'refundPrice': '2.00'}))
         self.add_record(self.record('REC-FEE', financialContext={'feePrice': '1.00'}))
         self.add_record(self.record('REC-INSTALL', financialContext={'totalInstallmentCount': 3}))
         self.add_record(self.record('REC-LINK', fromAccountId='acc-cny'))
+        self.add_record(self.record('REC-LINK-TO', toAccountId='acc-cny'))
+        self.add_record(self.record('REC-LINK-MISMATCH', fromAccountId='acc-cny2'))
+        self.add_record(self.record('REC-INCOME-LINK', type=1, fromAccountId='acc-cny'))
         self.add_record(self.record('REC-DELETED', status=2))
         self.add_record(self.record('REC-USD', currency='USD', rates='{"CNY":{"USD":0.1495},"USD":{"USD":1}}',
                                     accountId='acc-usd'))
@@ -166,6 +176,10 @@ class RealmFixture:
         if 'recordId' in request:
             rec = self.records.get(request['recordId'])
             data['record'] = copy.deepcopy(rec) if rec else None
+            cid = (rec.get('financialContext') or {}).get('claimId') if rec else None
+            if cid:
+                data['claimGroup'] = [copy.deepcopy(r) for r in self.records.values()
+                                      if (r.get('financialContext') or {}).get('claimId') == cid]
         if 'accountId' in request:
             acct = self.account_by_id(request['accountId'])
             data['account'] = copy.deepcopy(acct) if acct else None
@@ -196,7 +210,7 @@ class RealmFixture:
             rec = self.records[pk]
             mapping = {'price': 'amount', 'mutipleBookPkey': 'bookId', 'typePkey': 'categoryId',
                        'typeIconTitle': 'categoryIconTitle', 'typeIconName': 'categoryIconName',
-                       'accountID': 'accountId'}
+                       'accountID': 'accountId', 'fromAccountID': 'fromAccountId', 'toAccountID': 'toAccountId'}
             for field, value in sets.items():
                 rec[mapping.get(field, field)] = value
             if 'accountID' in sets and sets['accountID'] is None:
@@ -239,6 +253,51 @@ class RealmFixture:
         acct['rawPrice'] = fields.get('price')
         self.anchors.setdefault(account_pk, []).insert(0, anchor)
 
+    def _apply_tx(self, path):
+        mapping = {'price': 'amount', 'mutipleBookPkey': 'bookId', 'typePkey': 'categoryId',
+                   'typeIconTitle': 'categoryIconTitle', 'typeIconName': 'categoryIconName',
+                   'accountID': 'accountId', 'fromAccountID': 'fromAccountId', 'toAccountID': 'toAccountId',
+                   'isNotCountOutcome': 'noCount', 'isNoCountBudget': 'noBudget'}
+        lines = Path(path).read_text(encoding='utf-8').splitlines()
+        ops, current = [], None
+        for line in lines:
+            parts = line.split(' ')
+            if parts[0] in ('update', 'create', 'delete'):
+                current = {'op': parts[0], 'cls': parts[1], 'pk': parts[2], 'set': {}, 'expect': {}}
+                ops.append(current)
+            else:
+                action, kind, name = parts[0], parts[1], parts[2]
+                token = parts[3] if len(parts) > 3 else ''
+                if kind == 'null':
+                    val = None
+                elif kind == 'bool':
+                    val = token in ('1', 'true')
+                elif kind == 'int':
+                    val = int(token)
+                elif kind == 'double':
+                    val = float(token)
+                elif kind == 'string':
+                    val = '' if token == '-' else base64.b64decode(token).decode('utf-8')
+                else:
+                    val = token
+                current[action][name] = val
+        for op in ops:
+            if op['op'] == 'update' and op['cls'] == 'ICRecordModel':
+                rec = self.records[op['pk']]
+                for name, expected in op['expect'].items():
+                    if name == 'discountPrice':
+                        actual = (rec.get('financialContext') or {}).get('discountPrice')
+                    else:
+                        actual = rec.get(mapping.get(name, name))
+                    if isinstance(expected, (int, float)) and not isinstance(expected, bool) and isinstance(actual, (int, float)):
+                        equal = float(expected) == float(actual)
+                    else:
+                        equal = (expected or None) == (actual or None) if name in ('mutipleBookPkey', 'accountID', 'fromAccountID', 'toAccountID') else expected == actual
+                    if not equal:
+                        raise IcostError('LOCK_MISMATCH', f'{name} expected {expected!r} actual {actual!r}')
+                for field, value in op['set'].items():
+                    rec[mapping.get(field, field)] = value
+
     def fake_writer(self, args):
         self.writer_calls.append(list(args))
         if self.fail_writer:
@@ -246,6 +305,8 @@ class RealmFixture:
         op = args[0]
         if op == 'update' and not self.noop_writer:
             self._apply_update(args)
+        elif op == 'tx' and not self.noop_writer:
+            self._apply_tx(args[args.index('--tx-file') + 1])
         elif op == 'create-balance-anchor' and not self.noop_writer:
             self._apply_anchor(args)
         return {'ok': True, 'op': op, 'format': 23, 'schemaVersion': 25101000101,
@@ -372,15 +433,58 @@ class V04Tests(unittest.TestCase):
 
     def test_record_edit_rejects_complex_records(self):
         cases = [('REC-TRANSFER', 'EDIT_UNSUPPORTED_RECORD'), ('REC-ANCHOR', 'EDIT_UNSUPPORTED_RECORD'),
-                 ('REC-CLAIM', 'EDIT_UNSUPPORTED_RECORD'), ('REC-REFUND', 'EDIT_UNSUPPORTED_RECORD'),
-                 ('REC-FEE', 'EDIT_UNSUPPORTED_RECORD'), ('REC-INSTALL', 'EDIT_UNSUPPORTED_RECORD'),
-                 ('REC-LINK', 'EDIT_UNSUPPORTED_RECORD'), ('REC-DELETED', 'RECORD_NOT_ACTIVE')]
+                 ('REC-CLAIM', 'EDIT_UNSUPPORTED_RECORD'), ('REC-CLAIM-PARTIAL', 'EDIT_UNSUPPORTED_RECORD'),
+                 ('REC-CLAIM-SHARED', 'EDIT_UNSUPPORTED_RECORD'), ('REC-INCOME-CLAIM', 'EDIT_UNSUPPORTED_RECORD'),
+                 ('REC-REFUND', 'EDIT_UNSUPPORTED_RECORD'), ('REC-FEE', 'EDIT_UNSUPPORTED_RECORD'),
+                 ('REC-INSTALL', 'EDIT_UNSUPPORTED_RECORD'), ('REC-LINK-TO', 'EDIT_UNSUPPORTED_RECORD'),
+                 ('REC-LINK-MISMATCH', 'EDIT_UNSUPPORTED_RECORD'), ('REC-INCOME-LINK', 'EDIT_UNSUPPORTED_RECORD'),
+                 ('REC-DELETED', 'RECORD_NOT_ACTIVE')]
         for record_id, code_name in cases:
             with self.subTest(record_id=record_id):
                 code, result = self.run_cli(['record', 'edit', record_id, '--amount', '13'])
                 self.assertEqual((code, result['code']), (1, code_name), result)
         code, result = self.run_cli(['record', 'edit', 'MISSING', '--amount', '13'])
         self.assertEqual((code, result['code']), (1, 'NOT_FOUND'))
+
+    def test_record_edit_cancelled_claim_and_from_account_expense(self):
+        # 1. Amount edit on standalone cancelled_like type=0 (claimStatusType=0, claimId, fromAccountId)
+        code, dry = self.run_cli(['record', 'edit', 'REC-CANCELLED-CLAIM', '--amount', '29.90'])
+        self.assertEqual(code, 0, dry)
+        self.assertEqual(dry['data']['changes'], [{'field': 'amount', 'from': '12', 'to': '29.9'}])
+        self.assertTrue(any('claimId' in w for w in dry['data']['warnings']))
+        code, res = self.run_cli(['record', 'edit', 'REC-CANCELLED-CLAIM', '--amount', '29.90',
+                                  '--plan-hash', dry['data']['planHash'], '--confirm'])
+        self.assertEqual(code, 0, res)
+        self.assertTrue(res['data']['readbackVerified'])
+        self.assertEqual(self.fixture.writer_calls[0][0], 'update')
+        rec = self.fixture.records['REC-CANCELLED-CLAIM']
+        self.assertEqual((rec['amount'], rec['accountId'], rec['fromAccountId']), ('29.9', 'acc-cny', 'acc-cny'))
+        self.assertEqual((rec['financialContext']['claimId'], rec['financialContext']['claimStatusType'],
+                          rec['financialContext']['isCustomClaim'], rec['financialContext']['realClaimPrice']),
+                         ('CLM-CANC', 0, False, None))
+
+        # 2. Account change syncs both accountID and legacy fromAccountID via tx while preserving claim metadata
+        code, dry2 = self.run_cli(['record', 'edit', 'REC-CANCELLED-CLAIM', '--account', 'acc-cny2'])
+        self.assertEqual(code, 0, dry2)
+        self.assertEqual(dry2['data']['changes'], [{'field': 'account', 'from': 'Test Account CNY', 'to': 'Test Account CNY 2'}])
+        self.assertTrue(any('fromAccountID' in w for w in dry2['data']['warnings']))
+        code, res2 = self.run_cli(['record', 'edit', 'REC-CANCELLED-CLAIM', '--account', 'acc-cny2',
+                                   '--plan-hash', dry2['data']['planHash'], '--confirm'])
+        self.assertEqual(code, 0, res2)
+        self.assertTrue(res2['data']['readbackVerified'])
+        self.assertEqual(self.fixture.writer_calls[1][0], 'tx')
+        self.assertEqual((rec['accountId'], rec['fromAccountId']), ('acc-cny2', 'acc-cny2'))
+        self.assertEqual((rec['financialContext']['claimId'], rec['financialContext']['claimStatusType']), ('CLM-CANC', 0))
+
+        # 3. --clear-account clears both accountID and legacy fromAccountID
+        code, dry3 = self.run_cli(['record', 'edit', 'REC-LINK', '--clear-account'])
+        self.assertEqual(code, 0, dry3)
+        code, res3 = self.run_cli(['record', 'edit', 'REC-LINK', '--clear-account',
+                                   '--plan-hash', dry3['data']['planHash'], '--confirm'])
+        self.assertEqual(code, 0, res3)
+        self.assertTrue(res3['data']['readbackVerified'])
+        self.assertIsNone(self.fixture.records['REC-LINK']['accountId'])
+        self.assertIsNone(self.fixture.records['REC-LINK']['fromAccountId'])
 
     def test_record_edit_amount_uses_exact_currency_precision(self):
         code, result = self.run_cli(['record', 'edit', 'REC1', '--amount', '12.001'])

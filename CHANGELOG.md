@@ -6,6 +6,22 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.0.3] - 2026-12-27
+
+### Changed
+
+- **安全放开 `record edit` / `record delete` 对独立 `cancelled_like` 报销残留及合法 `fromAccountId` 支出记录的支持**：
+  - `ensure_simple_record` 与 `_plan_record_edit` 在严格不变量前提下放开两类真实历史 `type=0` 支出记录（不再一刀切拦截 `EDIT_UNSUPPORTED_RECORD`）：
+    1. **独立 `cancelled_like` 报销残留支出**（`type=0`, `claimId` 非空且 `claimStatusType == 0`, `isCustomClaim=false`, `realClaimPrice` 为空，且 `claimGroup` 中不存在其他活跃关联成员）：编辑时保持 `claimId`、`claimStatusType`、`realClaimPrice`、`isCustomClaim`、`claimRemark` 原样不变，并在读回核对中强校验上述字段未被意外清空。
+    2. **合法携带 `fromAccountId` 的 `type=0` 历史/报销取消支出**（`toAccountId` 为空，且 `fromAccountId == accountId` 或 `accountId` 为空）：编辑金额/备注等非账户字段时不触碰 `fromAccountID`；使用 `--account` / `--clear-account` 变更账户时按 iCost 实际协议经单事务 `tx` 同步更新 `accountID` 与 `fromAccountID`（切换账户同步设新账户、解绑同步置空），锁定旧 `fromAccountID` 并读回核验。
+  - **严格守卫保持不变**：`type != 0`（含 `type=1` 收入、`type=2` 锚点、`type=3` 转账、`type=4` 待报销/已发起/入账/超额、`type=5` 退款）、`claimStatusType != 0`（含 `(0, 3)` 部分报销自付）、多成员/共享活跃 `claimGroup`、`toAccountId` 非空、`fromAccountId` 与 `accountId` 冲突，以及退款/手续费/分期/组合/自动记账关联记录仍一律拒绝。
+  - `doctor --json` 的 `writePolicy.directRealmWrites.capabilities['record edit'].scope` 与 `scripts/install-writer.sh`（默认 tag 升至 `v1.0.3`）、`README.md`、`docs/CLI_CONTRACT.md`、`skills/icost-finance/` 同步更新；`native/realm_writer.cpp` 无需改动（`tx` 已原生支持 `ICRecordModel.fromAccountID`）。
+
+### Verification
+
+- **离线测试**：更新并新增 `test_v04.py` 单元测试（覆盖独立 `cancelled_like` 改金额保留 `claimId`、`--account` 同步更新 `accountID` + `fromAccountID`、`--clear-account` 同步置空，以及共享 `claimGroup`/`claimStatusType=3`/`toAccountId`/冲突 `fromAccountId`/`type=1` 拒绝）；全量单元测试与 `npm run check` 全绿。
+- **隔离克隆集成验证**：在一次性临时克隆副本验证真实 `cancelled_like`（含 `claimId` 与 `fromAccountId == accountId`）记录改金额与改账户闭环，写后读回精确命中且 `reconcile` 全部账户 `0` 差额、报销等式 `0` 异常（原库在隔离验证阶段零触碰）。
+
 ## [1.0.2] - 2026-12-27
 
 ### Added

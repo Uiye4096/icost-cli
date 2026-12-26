@@ -1648,7 +1648,7 @@ def execute(options, reader, opener, directory):
                 'capabilities': {
                     'record edit': {
                         'status': 'live-verified',
-                        'scope': 'plain type 0/1 records only; transfers, anchors, claims/refunds, installments, fees/discounts and linked-context records are rejected',
+                        'scope': 'plain type 0/1 records, plus standalone cancelled-claim type=0 expenses (claimStatusType=0 without active/settled claim group members) and matching/legacy fromAccountId expenses; transfers, anchors, active/partial/settled claims, refunds, installments, fees, toAccountId and mismatched fromAccountId are rejected',
                         'fields': ['amount', 'category', 'note', 'date', 'time', 'book', 'account', '--clear-account', 'currency', '--rate'],
                         'currencyNote': 'changing currency rewrites rates; a record may keep a different-currency account (cross-currency). --account still requires the target account currency to match the edit currency; use --clear-account for an unbound record',
                         'crossCurrency': {

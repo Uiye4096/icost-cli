@@ -23,6 +23,7 @@ from unittest.mock import patch
 import icost
 import icost_reader
 import icost_realm
+import icost_reconcile
 from icost_reader import IcostError
 
 REPO = Path(__file__).resolve().parent
@@ -258,6 +259,52 @@ class V04CloneIntegration(unittest.TestCase):
                 res_def = self.confirm(['record', 'edit', def_simple['id'], '--note', new_note])
                 self.assertEqual(res_def['data']['readback']['record']['remark'], new_note)
                 self.assertEqual(res_def['data']['readback']['record']['bookId'], def_simple['bookId'])
+
+    def test_cancelled_claim_and_from_account_record_edit_and_reconcile(self):
+        snap = self.read({'action': 'fullAudit'})['data']
+        cny_accounts = [a for a in snap.get('accounts', [])
+                        if a.get('status') == 1 and not a.get('archived') and not a.get('hidden')
+                        and not a.get('noUsedToRecord') and a.get('currency') == 'CNY'
+                        and a.get('preferBookKey') in (None, '')]
+        target = next((r for r in snap.get('records', [])
+                       if r.get('status') in (0, 1) and r.get('type') == 0
+                       and (r.get('financialContext') or {}).get('claimId')
+                       and ((r.get('financialContext') or {}).get('claimStatusType') or 0) == 0
+                       and r.get('fromAccountId') not in (None, '')
+                       and r.get('fromAccountId') == r.get('accountId')
+                       and not (r.get('financialContext') or {}).get('refundRelatedPkey')
+                       and not (r.get('financialContext') or {}).get('feeRelatedPkey')
+                       and not (r.get('financialContext') or {}).get('discountRelatedPkey')
+                       and not (r.get('financialContext') or {}).get('installmentPKey')
+                       and not (r.get('financialContext') or {}).get('combinationRelatedPkey')
+                       and not (r.get('financialContext') or {}).get('autoAccountKey')
+                       and (r.get('financialContext') or {}).get('discountPrice') in (None, '')), None)
+        if target is not None and len(cny_accounts) >= 2:
+            alt_acct = next(a for a in cny_accounts if a['id'] != target['accountId'])
+            orig_amt = target['amount']
+            new_amt = '29.9' if str(orig_amt) != '29.9' else '30.1'
+            res_amt = self.confirm(['record', 'edit', target['id'], '--amount', new_amt])
+            self.assertEqual(res_amt['data']['readback']['record']['amount'], new_amt)
+            after_amt = self.read({'action': 'writeContext', 'recordId': target['id']})['data']['record']
+            self.assertEqual(after_amt['financialContext']['claimId'], target['financialContext']['claimId'])
+            self.assertEqual(after_amt['financialContext']['claimStatusType'] or 0, 0)
+            self.assertEqual(after_amt['fromAccountId'], target['fromAccountId'])
+
+            res_acct = self.confirm(['record', 'edit', target['id'], '--account', alt_acct['id']])
+            self.assertEqual(res_acct['data']['readback']['record']['accountId'], alt_acct['id'])
+            after_acct = self.read({'action': 'writeContext', 'recordId': target['id']})['data']['record']
+            self.assertEqual(after_acct['accountId'], alt_acct['id'])
+            self.assertEqual(after_acct['fromAccountId'], alt_acct['id'])
+            self.assertEqual(after_acct['financialContext']['claimId'], target['financialContext']['claimId'])
+
+            # Restore original amount & account and verify reconcile closes cleanly
+            self.confirm(['record', 'edit', target['id'], '--amount', str(orig_amt), '--account', target['accountId']])
+            snap_after = self.read({'action': 'fullAudit'})['data']
+            bal = icost_reconcile.recompute_account_balances(snap_after)
+            integ = icost_reconcile.scan_integrity(snap_after)
+            self.assertEqual(bal['mismatchCount'], 0, bal.get('mismatches'))
+            self.assertEqual(integ['claims']['equationMismatches'], [])
+            self.assertEqual(integ['claims']['unknownGroups'], [])
 
 
 if __name__ == '__main__':
