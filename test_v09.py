@@ -795,6 +795,44 @@ class V09Tests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn('v09Capabilities', doc['data']['writePolicy']['directRealmWrites'])
 
+    def test_default_book_budgets_batch_edit_and_book_guards(self):
+        self.fixture.books.insert(0, {
+            'id': 'default', 'name': 'default', 'title': '主默认账本',
+            'status': 0, 'archived': False, 'isDefault': True, 'isBuiltinDefault': True,
+        })
+        self.fixture.categories.extend([
+            {'id': '0food', 'title': '餐饮', 'bookId': '', 'type': 0, 'level': 0,
+             'parentId': None, 'status': 1, 'deleted': False, 'archived': False, 'imageName': 'food_1'},
+            {'id': 'def-sub', 'title': '咖啡', 'bookId': None, 'type': 0, 'level': 0,
+             'parentId': None, 'status': 0, 'deleted': False, 'archived': False, 'imageName': 'coffee_1'},
+        ])
+
+        # Budget set / list / show / delete for --book default
+        _, b_def = self.confirm(['budget', 'set', '--book', 'default', '--type', 'month',
+                                 '--year', '2026', '--month', '12', '--total', '2000', '--category', '餐饮=800'])
+        bid = b_def['data']['after']['id']
+        self.assertIsNone(b_def['data']['after']['bookId'])
+        self.assertEqual(b_def['data']['after']['book'], '主默认账本')
+        code, bl = self.cli(['budget', 'list', '--book', '默认账本'])
+        self.assertEqual((code, bl['data']['summary']['totalBudgets']), (0, 1))
+        code, bs = self.cli(['budget', 'show', '--book', 'default', '--type', 'month', '--year', '2026', '--month', '12'])
+        self.assertEqual((code, bs['data']['item']['id']), (0, bid))
+        self.confirm(['budget', 'delete', '--book', 'default', '--type', 'month', '--year', '2026', '--month', '12'])
+
+        # Built-in default book cannot be renamed or archived via ICMutipleBookModel
+        code, err = self.cli(['book', 'rename', 'default', '--name', '新名'])
+        self.assertEqual((code, err['code']), (1, 'BOOK_PROTECTED'))
+        code, err = self.cli(['book', 'archive', 'default'])
+        self.assertEqual((code, err['code']), (1, 'CANNOT_ARCHIVE_DEFAULT_BOOK'))
+
+        # Batch edit across mixed bookId=None and bookId='' records in default book
+        self.fixture.records.append(_rec('D-NULL', bookId=None, categoryId='0food', accountId=ACCT_TEST))
+        self.fixture.records.append(_rec('D-EMPTY', bookId='', categoryId='0food', accountId=ACCT_TEST))
+        _, be = self.confirm(['batch', 'edit', '--ids', 'D-NULL,D-EMPTY', '--category', '咖啡'])
+        self.assertEqual(be['data']['after']['modifiedCount'], 2)
+        for rid in ('D-NULL', 'D-EMPTY'):
+            self.assertEqual(next(r for r in self.fixture.records if r['id'] == rid)['categoryId'], 'def-sub')
+
 
 if __name__ == '__main__':
     unittest.main()

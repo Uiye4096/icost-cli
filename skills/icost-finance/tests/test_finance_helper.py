@@ -147,5 +147,18 @@ class Helpers(unittest.TestCase):
             w=openpyxl.load_workbook(p);w.active['B2']='=1+2';w.save(p);w.close()
             with self.assertRaises(ValueError):h.table(args)
 
+    def test_suggest_supports_builtin_default_book_null_and_empty_records(self):
+        data=fixture()
+        data['books'].insert(0,{'id':'default','name':'default','title':'默认账本','status':0,'archived':False,'isDefault':True,'isBuiltinDefault':True})
+        data['records']=[
+            dict(id='d1',bookId=None,categoryId='c1',amount='10.00',currency='CNY',type=0,status=1,remark='咖啡',accountId='1',date='2026-11-02',excludedReasons=[]),
+            dict(id='d2',bookId='',categoryId='c1',amount='12.00',currency='CNY',type=0,status=0,remark='咖啡',accountId='1',date='2026-11-02',excludedReasons=[]),
+            dict(id='d3',bookId=None,categoryId='c1',amount='15.00',currency='CNY',type=0,status=1,remark='咖啡',accountId='1',date='2026-11-03',excludedReasons=[]),
+        ]
+        res=h.suggest(data,'default','CNY',merchant='咖啡')
+        self.assertEqual(res['bookId'],'default')
+        self.assertEqual(res['samples90'],3)
+        self.assertEqual(res['candidates'][0]['id'],'1')
+
 
 if __name__=='__main__':unittest.main()

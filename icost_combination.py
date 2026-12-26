@@ -30,7 +30,9 @@ from icost_realm import (_decimal_or_none, _parse_date, _parse_time, _plan_hash,
                          tx_create, tx_update)
 from icost_reconcile import _parse_date_range, _quantize, account_latest_anchor, is_after_anchor
 from icost_reimburse import _deterministic_pkey, _record_defaults
-from icost_requests import MAX_RECORD_TAGS, TIMEZONE, active_books, active_categories, resolve
+from icost_requests import (MAX_RECORD_TAGS, TIMEZONE, active_books, active_categories,
+                            categories_for_book, is_default_book, is_default_book_id,
+                            resolve, resolve_book_ref, same_book_id)
 import icost_realm as _realm_module
 
 
@@ -229,7 +231,8 @@ def format_combination_list(data: dict, *, status: str = 'all', book: str | None
     books_by_id = {b['id']: b for b in data.get('books', [])}
     accounts_by_id = {a['id']: a for a in data.get('accounts', [])}
     categories_by_id = {c['id']: c for c in data.get('categories', [])}
-    book_id = resolve(active_books(data.get('books', [])), book)['id'] if book else None
+    selected_book = resolve_book_ref(active_books(data.get('books', [])), book) if book else None
+    book_id = (None if is_default_book(selected_book) else selected_book['id']) if selected_book else None
     acct_id = resolve([a for a in data.get('accounts', []) if a.get('status') == 1], account)['id'] if account else None
 
     groups = _build_combination_groups(data.get('records', []), accounts_by_id, categories_by_id, books_by_id)
@@ -237,7 +240,7 @@ def format_combination_list(data: dict, *, status: str = 'all', book: str | None
     for g in groups:
         if status != 'all' and g['status'] != status:
             continue
-        if book_id is not None and g.get('bookId') != book_id:
+        if selected_book is not None and not same_book_id(g.get('bookId'), book_id):
             continue
         if acct_id is not None:
             involved = {s.get('accountId') for s in g['splits'] if s.get('accountId')}
@@ -313,9 +316,9 @@ def _plan_combination_create(options, ctx: dict) -> dict:
         raise IcostError('INVALID_ARGUMENTS', '--type must be expense or income')
     rtype = 0 if rtype_name == 'expense' else 1
 
-    book = resolve(active_books(ctx.get('books', [])), options.book)
-    cats = [c for c in active_categories(ctx.get('categories', []))
-            if c.get('bookId') == book['id'] and c.get('type') == rtype]
+    book = resolve_book_ref(active_books(ctx.get('books', [])), options.book)
+    target_book_id = None if is_default_book(book) else book['id']
+    cats = categories_for_book(ctx.get('categories', []), target_book_id, record_type=rtype, active_only=True)
     cat = resolve(cats, options.category)
 
     explicit_cur = currency_code(options.currency) if getattr(options, 'currency', None) else None
@@ -325,7 +328,7 @@ def _plan_combination_create(options, ctx: dict) -> dict:
     seen_acct_ids: set[str] = set()
     for idx, raw in enumerate(splits_raw):
         acct_sel, amt_raw = _parse_split_arg(raw)
-        acct = _active_non_debt_account(accounts, acct_sel, cur, book['id'])
+        acct = _active_non_debt_account(accounts, acct_sel, cur, 'default' if is_default_book(book) else book['id'])
         if cur is None:
             cur = acct.get('currency') or 'CNY'
         if acct['id'] in seen_acct_ids:
@@ -399,7 +402,7 @@ def _plan_combination_create(options, ctx: dict) -> dict:
         **_record_defaults(),
         'modifyTp': now, 'syncStatus': 0, 'status': 1, 'timestamp': ts,
         'type': rtype, 'price': total_text, 'currency': cur, 'rates': rates_str,
-        'mutipleBookPkey': book['id'],
+        'mutipleBookPkey': target_book_id,
         'typePkey': cat['id'], 'typeIconTitle': cat['title'], 'typeIconName': cat['imageName'],
         'accountID': None, 'fromAccountID': None, 'toAccountID': '',
         'remark': note, 'tagKeys': tag_keys,
@@ -416,7 +419,7 @@ def _plan_combination_create(options, ctx: dict) -> dict:
             **_record_defaults(),
             'modifyTp': now, 'syncStatus': 0, 'status': 0, 'timestamp': ts,
             'type': rtype, 'price': c['amountText'], 'currency': cur, 'rates': rates_str,
-            'mutipleBookPkey': book['id'],
+            'mutipleBookPkey': target_book_id,
             'typePkey': cat['id'], 'typeIconTitle': cat['title'], 'typeIconName': cat['imageName'],
             'accountID': acct['id'], 'fromAccountID': None, 'toAccountID': None,
             'remark': None, 'tagKeys': None,

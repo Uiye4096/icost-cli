@@ -28,7 +28,8 @@ from icost_realm import (_apply_tags_edit, _convert_amount, _decimal_or_none,
                          _marker_prefix, _plan_hash, _record_lock_fields,
                          ensure_simple_record, project_record, tx_update)
 from icost_reconcile import _quantize, account_latest_anchor, is_after_anchor
-from icost_requests import active_categories, request_id, resolve
+from icost_requests import (active_categories, categories_for_book, request_id,
+                            resolve, same_book_id)
 import icost_realm as _realm_module
 
 
@@ -335,15 +336,15 @@ def plan_edit(options, ctx):
 
     target_cat = None
     if cat_sel is not None:
-        book_ids = {r.get('bookId') for r in records}
+        book_ids = {r.get('bookId') or None for r in records}
         types = {r.get('type') for r in records}
         if len(book_ids) != 1 or len(types) != 1:
             raise IcostError('BATCH_HETEROGENEOUS_RECORDS',
                              '--category requires all target records to belong to the same book and type (0 or 1)')
         bid = next(iter(book_ids))
         rtype = next(iter(types))
-        candidates = [c for c in ctx.get('categories', []) if c.get('bookId') == bid and c.get('type') == rtype]
-        target_cat = resolve(active_categories(candidates), cat_sel)
+        candidates = categories_for_book(ctx.get('categories', []), bid, record_type=rtype, active_only=True)
+        target_cat = resolve(candidates, cat_sel)
 
     now = now_ms()
     ops = []

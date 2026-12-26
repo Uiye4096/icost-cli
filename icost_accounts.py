@@ -591,8 +591,12 @@ def plan_reorder(options, ctx):
             if not books:
                 raise IcostError('BOOK_NOT_FOUND', 'No books available in snapshot')
             from icost_categories import resolve_book
+            from icost_requests import is_default_book
             b = resolve_book(books, raw_book)
-            book_key, book_title = b['id'], b['title']
+            if is_default_book(b):
+                book_key, book_title = 'default', b.get('title') or 'default'
+            else:
+                book_key, book_title = b['id'], b['title']
         candidates = []
         seen = set()
         for d in decoded_rows:

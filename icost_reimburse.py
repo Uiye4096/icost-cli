@@ -28,7 +28,9 @@ from icost_realm import (_account_impact, _build_cross_currency_rates, _convert_
                          _plan_hash, _record_lock_fields, _resolve_edit_tag,
                          fixed_amount, tx_create, tx_update)
 from icost_reconcile import _parse_date_range, _quantize, account_latest_anchor, is_after_anchor
-from icost_requests import MAX_RECORD_TAGS, TEST_ID, TEST_NAME, TIMEZONE, active_books, active_categories, resolve
+from icost_requests import (MAX_RECORD_TAGS, TEST_ID, TEST_NAME, TIMEZONE, active_books,
+                            active_categories, categories_for_book, is_default_book,
+                            is_default_book_id, resolve, resolve_book_ref, same_book_id)
 import icost_realm as _realm_module
 
 
@@ -329,11 +331,12 @@ def format_reimburse_list(data: dict, *, status: str = 'all', book: str | None =
     accounts_by_id = {a['id']: a for a in data.get('accounts', [])}
     categories_by_id = {c['id']: c for c in data.get('categories', [])}
 
-    book_id = resolve(active_books(data.get('books', [])), book)['id'] if book else None
+    selected_book = resolve_book_ref(active_books(data.get('books', [])), book) if book else None
+    book_id = (None if is_default_book(selected_book) else selected_book['id']) if selected_book else None
     account_id = resolve([a for a in data.get('accounts', []) if a.get('status') == 1], account)['id'] if account else None
 
     records = [r for r in data.get('records', []) if r.get('status') in (0, 1)]
-    if book_id is not None or account_id is not None or from_ms is not None or to_ms is not None:
+    if selected_book is not None or account_id is not None or from_ms is not None or to_ms is not None:
         # Filter at group level after classification so multi-member groups stay intact.
         pass
     classified = classify_claim_groups(records, accounts_by_id, categories_by_id, books_by_id)
@@ -342,7 +345,7 @@ def format_reimburse_list(data: dict, *, status: str = 'all', book: str | None =
     for g in groups:
         if status != 'all' and g['status'] != status:
             continue
-        if book_id is not None and not any(m.get('bookId') == book_id for m in g['records']):
+        if selected_book is not None and not any(same_book_id(m.get('bookId'), book_id) for m in g['records']):
             continue
         if account_id is not None and not any(account_id in (m.get('accountId'), m.get('fromAccountId'), m.get('toAccountId')) for m in g['records']):
             continue
@@ -453,13 +456,13 @@ def _resolve_create_tags(options, ctx) -> str:
 
 def plan_create(options, ctx):
     books = active_books(ctx.get('books', []))
-    book = resolve(books, options.book)
+    book = resolve_book_ref(books, options.book)
+    target_book_id = None if is_default_book(book) else book['id']
     if (book['id'] == TEST_ID) != (book['title'] == TEST_NAME):
         raise IcostError('WRITE_SCOPE_DENIED', 'Protected test book name and stable ID must still match')
     is_test_book = book['id'] == TEST_ID
 
-    cat_candidates = [c for c in active_categories(ctx.get('categories', []))
-                      if c.get('bookId') == book['id'] and c.get('type') == 0]
+    cat_candidates = categories_for_book(ctx.get('categories', []), target_book_id, record_type=0, active_only=True)
     category = resolve(cat_candidates, options.category)
 
     account = None
@@ -469,8 +472,11 @@ def plan_create(options, ctx):
                            and not a.get('noUsedToRecord') and a.get('accountType') != 2]
         account = resolve(acct_candidates, options.account)
         scope = account.get('preferBookKey')
-        if scope not in (None, '') and (not isinstance(scope, str) or book['id'] not in scope.split(',')):
-            raise IcostError('ACCOUNT_BOOK_MISMATCH', 'Account book scope does not include the target book')
+        if scope not in (None, ''):
+            tokens = scope.split(',') if isinstance(scope, str) else []
+            allowed = any(tok in ('default', '') for tok in tokens) if is_default_book_id(target_book_id) else (target_book_id in tokens)
+            if not isinstance(scope, str) or not allowed:
+                raise IcostError('ACCOUNT_BOOK_MISMATCH', 'Account book scope does not include the target book')
 
     cur_raw = getattr(options, 'currency', None)
     if cur_raw is not None:
@@ -498,7 +504,7 @@ def plan_create(options, ctx):
     explicit_id = getattr(options, 'record_id', None)
     explicit_claim_id = getattr(options, 'claim_id', None)
     seed = {
-        'bookId': book['id'], 'categoryId': category['id'], 'amount': amount_str,
+        'bookId': target_book_id, 'categoryId': category['id'], 'amount': amount_str,
         'currency': currency, 'accountId': account['id'] if account else None,
         'timestamp': ts, 'note': note, 'tagKeys': tag_keys,
     }
@@ -521,7 +527,7 @@ def plan_create(options, ctx):
         'type': 4, 'claimStatusType': 0, 'claimId': claim_id,
         'isCustomClaim': False, 'realClaimPrice': None,
         'price': amount_str, 'currency': currency, 'rates': rates_json,
-        'mutipleBookPkey': book['id'],
+        'mutipleBookPkey': target_book_id,
         'typePkey': category['id'], 'typeIconTitle': category.get('title') or '',
         'typeIconName': category.get('iconName') or '',
         'accountID': account['id'] if account else None,
@@ -568,7 +574,7 @@ def plan_create(options, ctx):
 
     after_proj = {
         'id': pkey, 'claimId': claim_id, 'type': 4, 'claimStatusType': 0,
-        'bookId': book['id'], 'book': book['title'],
+        'bookId': target_book_id, 'book': book['title'],
         'categoryId': category['id'], 'category': category.get('title'),
         'amount': amount_str, 'currency': currency, 'rates': rates_json,
         'accountId': account['id'] if account else None,

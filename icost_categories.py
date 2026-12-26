@@ -32,6 +32,7 @@ import uuid
 from icost_catalog import catalog, search_icons, catalog_meta
 from icost_reader import IcostError
 from icost_realm import (_plan_hash, _record_lock_fields, tx_create, tx_update)
+from icost_requests import is_default_book, resolve_book_ref, same_book_id
 import icost_realm as _realm_module
 
 
@@ -105,19 +106,11 @@ def parse_icon_style(value):
 
 
 def resolve_book(books, selector, *, active_only=True):
-    if not isinstance(selector, str) or not selector or len(selector) > 512:
-        raise IcostError('INVALID_ARGUMENTS', 'Book must be a non-empty name or stable ID')
-    pool = [b for b in books if b.get('status') == 0 and not b.get('archived')] if active_only else list(books)
-    matches = [b for b in pool if b.get('id') == selector]
-    if not matches:
-        matches = [b for b in pool if b.get('title') == selector]
-    if not matches:
-        if active_only and any(b.get('id') == selector or b.get('title') == selector for b in books):
-            raise IcostError('BOOK_NOT_ACTIVE', f'Book {selector!r} is archived or inactive')
-        raise IcostError('BOOK_NOT_FOUND', f'No active book matches {selector!r}; run `icost books list`')
-    if len(matches) > 1:
-        raise IcostError('BOOK_AMBIGUOUS', f'Multiple books match {selector!r}; pass the stable book ID')
-    return matches[0]
+    return resolve_book_ref(
+        books, selector, active_only=active_only, allow_synthetic=True,
+        not_found_code='BOOK_NOT_FOUND', ambiguous_code='BOOK_AMBIGUOUS',
+        not_active_code='BOOK_NOT_ACTIVE',
+    )
 
 
 def resolve_category(categories, selector, *, books=None, book=None, type_=None, level=None, parent=None):
@@ -137,7 +130,7 @@ def resolve_category(categories, selector, *, books=None, book=None, type_=None,
     if book is not None:
         book_row = resolve_book(books, book, active_only=False) if books else None
         book_id = book_row['id'] if book_row else book
-        cands = [c for c in cands if c.get('bookId') == book_id]
+        cands = [c for c in cands if same_book_id(c.get('bookId'), book_id)]
     if type_ is not None:
         parsed_type = parse_category_type(type_)
         cands = [c for c in cands if c.get('type') == parsed_type]
@@ -348,6 +341,8 @@ def plan_create(options, ctx):
     if not getattr(options, 'book', None):
         raise IcostError('INVALID_ARGUMENTS', 'category create requires --book')
     book = resolve_book(books, options.book)
+    if is_default_book(book):
+        raise IcostError('CATEGORY_PROTECTED', 'Built-in default book categories are global default rows (no bookId) and cannot be created offline')
     type_ = parse_category_type(getattr(options, 'type', None), default=0)
     if getattr(options, 'icon', None) is None:
         raise IcostError('INVALID_ICON', 'category create requires --icon NAME; run `icost categories icons --search`')
@@ -717,6 +712,8 @@ def plan_reorder(options, ctx):
     if not getattr(options, 'book', None):
         raise IcostError('INVALID_ARGUMENTS', 'category reorder requires --book')
     book = resolve_book(books, options.book)
+    if is_default_book(book):
+        raise IcostError('CATEGORY_PROTECTED', 'Global default categories cannot be reordered')
     parent_selector = getattr(options, 'parent', None)
     req_type = getattr(options, 'type', None)
     if parent_selector in (None, '', 'top', 'none', 'root'):

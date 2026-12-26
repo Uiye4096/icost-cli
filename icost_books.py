@@ -19,7 +19,7 @@ from icost_currencies import currency_code
 from icost_reader import IcostError
 from icost_realm import _plan_hash, tx_create, tx_update
 from icost_reimburse import _deterministic_pkey
-from icost_requests import resolve
+from icost_requests import is_default_book, resolve, resolve_book_ref
 import icost_realm as _realm_module
 
 
@@ -114,7 +114,7 @@ def load_context(kind, options, reader, realm_path):
 def plan_create(options, ctx):
     title = _validate_book_title(options.name)
     all_books = [b for b in ctx.get('books', []) if b.get('status') == 0]
-    if any((b.get('title') or '').strip() == title for b in all_books):
+    if title.casefold() == 'default' or title == '默认账本' or any((b.get('title') or '').strip() == title for b in all_books):
         raise IcostError('BOOK_NAME_DUPLICATE', f'A book named {title!r} already exists')
 
     book_id = getattr(options, 'book_id', None)
@@ -197,7 +197,9 @@ def plan_create(options, ctx):
 
 def plan_rename(options, ctx):
     candidates = [b for b in ctx.get('books', []) if b.get('status') == 0]
-    book = resolve(candidates, options.book)
+    book = resolve_book_ref(candidates, options.book, active_only=False, allow_synthetic=False)
+    if is_default_book(book):
+        raise IcostError('BOOK_PROTECTED', 'Built-in default book cannot be renamed through ICMutipleBookModel')
     new_title = _validate_book_title(options.name)
     if new_title == book.get('title'):
         raise IcostError('BOOK_NAME_UNCHANGED', 'New book name is identical to the current name')
@@ -235,16 +237,16 @@ def plan_rename(options, ctx):
 
 def plan_archive(options, ctx, *, archive: bool):
     all_status0 = [b for b in ctx.get('books', []) if b.get('status') == 0]
-    book = resolve(all_status0, options.book)
+    book = resolve_book_ref(all_status0, options.book, active_only=False, allow_synthetic=False)
     currently_archived = bool(book.get('archived'))
     if archive and currently_archived:
         raise IcostError('BOOK_ALREADY_ARCHIVED', f'Book {book.get("title")!r} is already archived')
     if not archive and not currently_archived:
         raise IcostError('BOOK_NOT_ARCHIVED', f'Book {book.get("title")!r} is not archived')
     if archive:
-        if book.get('isDefault'):
+        if book.get('isDefault') or is_default_book(book):
             raise IcostError('CANNOT_ARCHIVE_DEFAULT_BOOK', 'Default book cannot be archived')
-        unarchived = [b for b in all_status0 if not b.get('archived')]
+        unarchived = [b for b in all_status0 if not b.get('archived') and not is_default_book(b)]
         if len(unarchived) <= 1:
             raise IcostError('CANNOT_ARCHIVE_LAST_BOOK', 'Cannot archive the only remaining active book')
 

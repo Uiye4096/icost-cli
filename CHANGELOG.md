@@ -6,6 +6,30 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.0.2] - 2026-12-27
+
+### Added
+
+- **内置「默认账本」完整识别与别名解析**：
+  - `realm-reader.cjs` 读取 `ICMutipleBookDefaultStyleModel`（若未自定义样式则回退为 `title: "默认账本"`），在 `books` / `books list` / `books show` 及全库快照中以 `id: "default"`, `name: "default"`, `isDefault: true`, `isBuiltinDefault: true` 呈现内置默认账本；所有 `ICMutipleBookModel` 自建账本继续保留原字段并补充 `isBuiltinDefault: false` 以保持向后兼容。
+  - CLI 统一支持 `default`（大小写不敏感）、`默认账本` 与当前自定义默认账本标题作为账本选择器；保护 `book rename` / `book archive` 与 `category create` / `category reorder` 不误写不存在的 `ICMutipleBookModel` 或全局分类（分别返回 `BOOK_PROTECTED` / `CANNOT_ARCHIVE_DEFAULT_BOOK` / `CATEGORY_PROTECTED`）。
+- **`records list` 支持 `--book default` 与 `--all-books`**：
+  - `--book default`（及别名）匹配 `ICRecordModel.mutipleBookPkey` 为 `null` 或 `""` 的全部内置默认账本记录。
+  - `--all-books` 跨全部账本（含默认账本与所有自建账本）分页查询记录，不再强制 `--book`（与 `--book` 互斥，两者都省略或同时传入时返回 `INVALID_ARGUMENTS`）。
+- **分类、预算、新增、导入与直接编辑全链路适配**：
+  - `categories list --book default` 返回默认账本/全局内置分类（`bookId` 为 `null` 或 `""`，兼容 `status=0` 与内置 `status=1`，同时排除 `isDeleted`/`isArchived`）。
+  - `record add` / `records import` 传入 `--book default`（或别名）时，按 iCost `ICURLSchemeHelper` 协议省略 URL `book` 参数（使 App 写入 `mutipleBookPkey=null` 并匹配默认分类），读回核验同时兼容 `null` 与 `""`。
+  - `record edit --book default` 支持将记录迁入内置默认账本（写入 `mutipleBookPkey=null`）以及直接编辑既有 `mutipleBookPkey` 为 `null` 或 `""` 的默认账本记录，保持 `""`/`null` 存储一致性与锁字段校验。
+  - 同步适配 `budget list/show/set/delete`、`reimburse`、`refund`、`fee`、`dedupe`、`transfer edit`、`batch edit`、`combination`、`recurring`、`installment`、`template`、`images`、`saving`、`debt`、`account reorder --book`、`prototype/finance/live.js` 与 `skills/icost-finance/`。
+  - `doctor --json` 新增 `writePolicy.defaultBookSupport` 能力说明；`scripts/install-writer.sh` 默认 tag 升至 `v1.0.2`。
+
+### Verification
+
+- **本机实库纯只读验证**（未触碰真实 `default.realm` 写入）：
+  - `books list --json`、`books show default` / `默认账本`、`categories list --book default`、`records list --book default --from 2025-12-26 --to 2026-07-24 --limit 5`、`records list --all-books --from 2025-12-26 --to 2026-07-24 --limit 5`、`budgets list --book default`、`doctor --json` 与 `reconcile --json` 全绿。
+- **隔离克隆集成验证**：在一次性临时克隆副本运行 `test_v04_clone_integration.py`（含 `record edit --book default` 将记录迁入默认账本写 `mutipleBookPkey=null` 并恢复，以及编辑既有 `null`/`""` 默认账本记录），`2/2` 通过且原库 SHA-256 零变化。
+- **离线测试**：230 项 Python 单元测试、26 项 Node 测试、14 项 skill 测试（1 项按环境跳过）及 `npm run check` 全绿。
+
 ## [1.0.1] - 2026-12-26
 
 ### Changed

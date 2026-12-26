@@ -21,7 +21,8 @@ from icost_reader import IcostError
 from icost_realm import (_decimal_or_none, _plan_hash, fixed_amount, tx_create, tx_update)
 from icost_reconcile import _quantize
 from icost_reimburse import _deterministic_pkey
-from icost_requests import TIMEZONE, active_books, active_categories, resolve
+from icost_requests import (TIMEZONE, active_books, active_categories, categories_for_book,
+                            is_default_book, resolve, resolve_book_ref)
 import icost_realm as _realm_module
 
 
@@ -112,10 +113,11 @@ def _project_budget(row: dict, books_by_id: dict, categories_by_id: dict) -> dic
     else:
         period_key = str(row.get('year'))
 
+    default_book_title = next((b.get('title') for b in books_by_id.values() if is_default_book(b)), None)
     return {
         'id': row.get('id'),
         'bookId': bid,
-        'book': (book or {}).get('title') if bid else None,
+        'book': (book or {}).get('title') if bid else default_book_title,
         'currency': cur,
         'budgetType': btype,
         'periodType': period,
@@ -198,14 +200,16 @@ def format_budget_list(data: dict, *, book: str | None = None, period_type: str 
     books = data.get('books', [])
     books_by_id = {b['id']: b for b in books}
     categories_by_id = {c['id']: c for c in data.get('categories', [])}
-    book_id = resolve(active_books(books), book)['id'] if book else None
+    has_book_filter = book is not None
+    selected_book = resolve_book_ref(active_books(books), book) if has_book_filter else None
+    book_id = (None if is_default_book(selected_book) else selected_book['id']) if selected_book else None
 
     rows = data.get('items', [])
     out = []
     for row in rows:
         if not include_deleted and row.get('status') == 2:
             continue
-        if book_id is not None and (row.get('bookId') or None) != book_id:
+        if has_book_filter and (row.get('bookId') or None) != book_id:
             continue
         if period_type != 'all' and row.get('budgetType') != PERIOD_TO_TYPE[period_type]:
             continue
@@ -244,9 +248,10 @@ def format_budget_show(data: dict, target: str | None = None, *, book: str | Non
 
     if not book:
         raise IcostError('INVALID_ARGUMENTS', 'Provide a budget ID or --book with period flags')
-    book_obj = resolve(active_books(books), book)
+    book_obj = resolve_book_ref(active_books(books), book)
+    target_book_id = None if is_default_book(book_obj) else book_obj['id']
     period = _period_fields(period_type, year, month, week)
-    matches = [r for r in rows if r.get('status') != 2 and _matches_period(r, book_obj['id'], period)]
+    matches = [r for r in rows if r.get('status') != 2 and _matches_period(r, target_book_id, period)]
     if not matches:
         raise IcostError('BUDGET_NOT_FOUND', 'No active budget matches that book and period')
     matches.sort(key=lambda r: (r.get('timestamp') or 0, r.get('id') or ''))
@@ -276,14 +281,15 @@ def _parse_cat_assignment(raw: str) -> tuple[str, str]:
     return cat_sel, amt_str
 
 
-def _resolve_book_expense_category(categories: list[dict], book_id: str, selector: str) -> dict:
-    candidates = [c for c in categories if c.get('bookId') == book_id and c.get('type') == 0]
-    return resolve(active_categories(candidates), selector)
+def _resolve_book_expense_category(categories: list[dict], book_id: str | None, selector: str) -> dict:
+    candidates = categories_for_book(categories, book_id, record_type=0, active_only=True)
+    return resolve(candidates, selector)
 
 
 def plan_set(options, ctx):
     books = ctx.get('books', [])
-    book = resolve(active_books(books), options.book)
+    book = resolve_book_ref(active_books(books), options.book)
+    target_book_id = None if is_default_book(book) else book['id']
     cur = book.get('currency') or 'CNY'
 
     period_type = getattr(options, 'period_type', 'month') or 'month'
@@ -309,7 +315,7 @@ def plan_set(options, ctx):
 
     all_budgets = ctx.get('budgets') or []
     active_budgets = [b for b in all_budgets if b.get('status') != 2]
-    matching = [b for b in active_budgets if _matches_period(b, book['id'], period)]
+    matching = [b for b in active_budgets if _matches_period(b, target_book_id, period)]
     matching.sort(key=lambda b: (b.get('timestamp') or 0, b.get('id') or ''))
     existing = matching[-1] if matching else None
 
@@ -322,21 +328,21 @@ def plan_set(options, ctx):
 
     for raw in cat_assigns:
         sel, amt_raw = _parse_cat_assignment(raw)
-        cat = _resolve_book_expense_category(categories, book['id'], sel)
+        cat = _resolve_book_expense_category(categories, target_book_id, sel)
         amt_text, _ = fixed_amount(amt_raw, cur, allow_zero=True)
         cat_map[cat['id']] = amt_text
 
     for sel in remove_cats:
-        cat = _resolve_book_expense_category(categories, book['id'], sel)
+        cat = _resolve_book_expense_category(categories, target_book_id, sel)
         cat_map.pop(cat['id'], None)
 
     for sel in exclude_cats:
-        cat = _resolve_book_expense_category(categories, book['id'], sel)
+        cat = _resolve_book_expense_category(categories, target_book_id, sel)
         if cat['id'] not in no_count:
             no_count.append(cat['id'])
 
     for sel in include_cats:
-        cat = _resolve_book_expense_category(categories, book['id'], sel)
+        cat = _resolve_book_expense_category(categories, target_book_id, sel)
         if cat['id'] in no_count:
             no_count.remove(cat['id'])
 
@@ -404,7 +410,7 @@ def plan_set(options, ctx):
         for other in active_budgets:
             if (existing and other['id'] == existing['id']):
                 continue
-            if (other.get('bookId') or None) == book['id'] and other.get('budgetType') == period['budgetType'] and other.get('isDefault'):
+            if (other.get('bookId') or None) == target_book_id and other.get('budgetType') == period['budgetType'] and other.get('isDefault'):
                 ops.append(tx_update('ICBudgetModel', other['id'],
                                      {'isDefault': True, 'modifyTp': other.get('modifyTp')},
                                      {'isDefault': False, 'modifyTp': now, 'syncStatus': 0}))
@@ -413,7 +419,7 @@ def plan_set(options, ctx):
     if existing is None:
         used_budget_pkeys = {b['id'] for b in all_budgets if b.get('id')}
         budget_seed = {
-            'bookId': book['id'], 'period': period, 'total': new_budget_str,
+            'bookId': target_book_id, 'period': period, 'total': new_budget_str,
             'catMap': cat_map, 'noCount': no_count, 'isDefault': new_is_default,
         }
         attempt = 0
@@ -427,12 +433,12 @@ def plan_set(options, ctx):
             'modifyTp': now, 'syncStatus': 0, 'status': 1, 'timestamp': now,
             'budgetType': period['budgetType'], 'year': period['year'], 'month': period['month'],
             'yearForWeekOfYear': period['yearForWeekOfYear'], 'weekOfYear': period['weekOfYear'],
-            'budget': new_budget_str, 'isDefault': new_is_default, 'mutipleBookPkey': book['id'],
+            'budget': new_budget_str, 'isDefault': new_is_default, 'mutipleBookPkey': target_book_id,
             'categoryBudgets': new_cat_json, 'noCountCategory': new_nc_json,
         }
         ops.append(tx_create('ICBudgetModel', budget_pk, fields))
         before = None
-        after_row = {'id': budget_pk, 'bookId': book['id'], **fields}
+        after_row = {'id': budget_pk, 'bookId': target_book_id, **fields}
         after_proj = _project_budget(after_row, books_by_id, categories_by_id)
         changes.append({'field': 'budgetRecord', 'from': None, 'to': budget_pk})
         mode = 'create'
@@ -515,14 +521,15 @@ def plan_delete(options, ctx):
     else:
         if not getattr(options, 'book', None):
             raise IcostError('INVALID_ARGUMENTS', 'Provide a budget ID or --book with period flags')
-        book = resolve(active_books(books), options.book)
+        book = resolve_book_ref(active_books(books), options.book)
+        target_book_id = None if is_default_book(book) else book['id']
         period = _period_fields(
             getattr(options, 'period_type', 'month') or 'month',
             getattr(options, 'year', None),
             getattr(options, 'month', None),
             getattr(options, 'week', None),
         )
-        matches = [b for b in all_budgets if b.get('status') != 2 and _matches_period(b, book['id'], period)]
+        matches = [b for b in all_budgets if b.get('status') != 2 and _matches_period(b, target_book_id, period)]
         if not matches:
             raise IcostError('BUDGET_NOT_FOUND', 'No active budget matches that book and period')
         matches.sort(key=lambda b: (b.get('timestamp') or 0, b.get('id') or ''))

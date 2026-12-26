@@ -101,6 +101,79 @@ def date_epoch(value):
     return dt.datetime.combine(date, dt.time(), TIMEZONE).timestamp()
 
 
+DEFAULT_BOOK_ID = 'default'
+DEFAULT_BOOK_TITLE = '默认账本'
+DEFAULT_BOOK_ALIASES = ('default', '默认账本')
+
+
+def is_default_book(book):
+    return bool(book and (book.get('isBuiltinDefault') or book.get('id') == DEFAULT_BOOK_ID))
+
+
+def is_default_book_id(book_id):
+    return book_id in (None, '', DEFAULT_BOOK_ID)
+
+
+def same_book_id(a, b):
+    if is_default_book_id(a) and is_default_book_id(b):
+        return True
+    return (a or None) == (b or None)
+
+
+def synthetic_default_book():
+    return {
+        'id': DEFAULT_BOOK_ID, 'name': DEFAULT_BOOK_ID, 'title': DEFAULT_BOOK_TITLE,
+        'status': 0, 'archived': False, 'currency': None, 'type': 0,
+        'iconName': None, 'iconColorHex': None, 'customIconUrl': None, 'iconStyle': 0,
+        'isDefault': True, 'isBuiltinDefault': True, 'styleId': None,
+        'modifyTp': 0, 'syncStatus': 1, 'timestamp': 0,
+    }
+
+
+def _is_default_selector(selector):
+    if not isinstance(selector, str):
+        return False
+    s = selector.strip()
+    return s.casefold() == DEFAULT_BOOK_ID or s == DEFAULT_BOOK_TITLE
+
+
+def resolve_book_ref(books, selector, *, active_only=True, allow_synthetic=True,
+                     not_found_code='NOT_FOUND', ambiguous_code='AMBIGUOUS',
+                     not_active_code=None):
+    if not isinstance(selector, str) or not selector or len(selector) > 512:
+        raise IcostError('INVALID_ARGUMENTS', 'Book must be a non-empty name or stable ID')
+    pool = [b for b in books if b.get('status') == 0 and not b.get('archived')] if active_only else list(books)
+    matches = [b for b in pool if b.get('id') == selector]
+    if not matches:
+        matches = [b for b in pool if b.get('title') == selector]
+    if not matches and _is_default_selector(selector):
+        matches = [b for b in pool if b.get('name') == selector or is_default_book(b)]
+    elif not matches:
+        matches = [b for b in pool if b.get('name') == selector]
+    if not matches:
+        if active_only:
+            inactive_hit = [
+                b for b in books
+                if b.get('id') == selector or b.get('title') == selector or b.get('name') == selector
+                or (_is_default_selector(selector) and is_default_book(b))
+            ]
+            if inactive_hit:
+                code = not_active_code or not_found_code
+                msg = (f'Book {selector!r} is archived or inactive' if code != 'NOT_FOUND'
+                       else 'No unique active item matches the supplied name or ID')
+                raise IcostError(code, msg)
+        if allow_synthetic and _is_default_selector(selector):
+            return synthetic_default_book()
+        msg = ('No unique active item matches the supplied name or ID' if not_found_code == 'NOT_FOUND'
+               else f'No active book matches {selector!r}; run `icost books list`')
+        raise IcostError(not_found_code, msg)
+    if len(matches) > 1:
+        msg = ('No unique active item matches the supplied name or ID' if ambiguous_code == 'AMBIGUOUS'
+               else f'Multiple books match {selector!r}; pass the stable book ID')
+        raise IcostError(ambiguous_code, msg)
+    return matches[0]
+
+
 def resolve(items, selector):
     matches = [item for item in items if item.get('id') == selector]
     if not matches:
@@ -114,8 +187,31 @@ def active_books(items):
     return [item for item in items if item.get('status') == 0 and not item.get('archived')]
 
 
-def active_categories(items):
+def active_categories(items, *, include_global=False):
+    if include_global:
+        return [item for item in items if not item.get('archived') and not item.get('deleted') and
+                (item.get('status') == 0 or (item.get('bookId') in (None, '') and item.get('status') == 1))]
     return [item for item in items if item.get('status') == 0 and not item.get('archived') and not item.get('deleted')]
+
+
+def categories_for_book(categories, book_id, *, record_type=None, active_only=True):
+    out = []
+    default_scope = is_default_book_id(book_id)
+    for item in categories:
+        if not same_book_id(item.get('bookId'), book_id):
+            continue
+        if record_type is not None and item.get('type') != record_type:
+            continue
+        if active_only:
+            if item.get('archived') or item.get('deleted'):
+                continue
+            if default_scope:
+                if item.get('status') not in (0, 1):
+                    continue
+            elif item.get('status') != 0:
+                continue
+        out.append(item)
+    return out
 
 
 def canonical(intent):
@@ -174,8 +270,12 @@ def select_account(context, selector, currency, book_id):
     if 'preferBookKey' not in account:
         raise IcostError('ACCOUNT_SCOPE_UNKNOWN', 'Account book scope was not captured; refresh the reader')
     scope = account['preferBookKey']
-    if scope not in (None, '') and (not isinstance(scope, str) or book_id not in scope.split(',')):
-        raise IcostError('ACCOUNT_BOOK_MISMATCH', 'Account book scope does not include the selected book; do not infer the global preference switch')
+    if scope not in (None, ''):
+        tokens = scope.split(',') if isinstance(scope, str) else []
+        allowed = (any(tok in (DEFAULT_BOOK_ID, '') for tok in tokens)
+                   if is_default_book_id(book_id) else (book_id in tokens))
+        if not isinstance(scope, str) or not allowed:
+            raise IcostError('ACCOUNT_BOOK_MISMATCH', 'Account book scope does not include the selected book; do not infer the global preference switch')
     return account
 
 
@@ -183,8 +283,9 @@ def prepare(options, context):
     amount = validate_write_options(options)
     kind = getattr(options, 'type', 'expense')
     currency = currency_code(options.currency)
-    book = resolve(active_books(context['books']), options.book)
-    unique_name(book, context['books'], 'book')
+    book = resolve_book_ref(active_books(context['books']), options.book)
+    if not is_default_book(book):
+        unique_name(book, context['books'], 'book')
     if (book['id'] == TEST_ID) != (book['title'] == TEST_NAME):
         raise IcostError('WRITE_SCOPE_DENIED', 'Protected test book name and stable ID must still match')
     if not isinstance(book.get('id'), str) or not book['id']:
@@ -199,8 +300,10 @@ def prepare(options, context):
     intent = {'action': kind, 'requestId': options.request_id, 'bookId': book['id'], 'book': book['title'],
               'categoryId': None, 'category': None, 'amount': amount, 'currency': currency, 'accountId': None,
               'noCount': no_count, 'noBudget': no_budget, 'note': options.note, 'remark': marker(options)}
-    parameters = {'amount': amount, 'currency': currency, 'book': book['title'], 'remark': intent['remark'],
+    parameters = {'amount': amount, 'currency': currency, 'remark': intent['remark'],
                   'noCount': str(int(no_count)), 'noBudget': str(int(no_budget))}
+    if not is_default_book(book):
+        parameters['book'] = book['title']
     if kind == 'transfer':
         source = select_account(context, options.from_account, currency, book['id'])
         target = select_account(context, options.to_account, currency, book['id'])
@@ -210,9 +313,9 @@ def prepare(options, context):
                       toAccountId=target['id'], toAccount=target['title'], fee='0.00', discount='0.00')
         parameters.update(from_account=source['title'], to_account=target['title'], fee='0', discount='0')
     else:
-        candidates = [row for row in context['categories'] if row.get('bookId') == book['id'] and
-                      row.get('type') == RECORD_TYPES[kind]]
-        category = resolve(active_categories(candidates), options.category)
+        candidates = categories_for_book(context['categories'], book['id'], record_type=RECORD_TYPES[kind], active_only=False)
+        active = categories_for_book(candidates, book['id'], record_type=RECORD_TYPES[kind], active_only=True)
+        category = resolve(active, options.category)
         unique_name(category, candidates, 'category')
         if not isinstance(category.get('id'), str) or not category['id']:
             raise IcostError('INVALID_CATEGORY', 'Category must have a stable ID')
@@ -259,7 +362,7 @@ def matching_record(context, intent):
     except (KeyError, TypeError, InvalidOperation):
         same_amount = False
     valid = (same_amount and isinstance(row.get('id'), str) and bool(row['id']) and
-             row.get('bookId') == intent['bookId'] and row.get('remark') == intent['remark'] and
+             same_book_id(row.get('bookId'), intent['bookId']) and row.get('remark') == intent['remark'] and
              row.get('currency') == intent['currency'] and row.get('type') == RECORD_TYPES[intent['action']] and
              row.get('status') in (0, 1) and row.get('noCount') is intent['noCount'] and row.get('noBudget') is intent['noBudget'])
     if intent['action'] == 'transfer':

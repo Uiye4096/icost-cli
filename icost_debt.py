@@ -30,7 +30,7 @@ from icost_currencies import CURRENCY_DIGITS, currency_code
 from icost_reader import IcostError
 from icost_realm import (_decimal_or_none, _plan_hash, _validate_account_name,
                          fixed_amount, tx_create, tx_update)
-from icost_requests import TEST_ID, TIMEZONE, active_books, resolve
+from icost_requests import TEST_ID, TIMEZONE, active_books, is_default_book, resolve, resolve_book_ref
 import icost_realm as _realm_module
 
 
@@ -384,13 +384,16 @@ def _plan_debt_tx(kind: str, options, ctx):
 
     book_id = None
     if getattr(options, 'book', None) is not None:
-        book = resolve(active_books(ctx.get('books', [])), options.book)
+        book = resolve_book_ref(active_books(ctx.get('books', [])), options.book)
         if book.get('id') == TEST_ID:
             raise IcostError('WRITE_SCOPE_DENIED', 'Protected PoC test book cannot carry account-linked transfers')
         scope = cash_acct.get('preferBookKey')
-        if scope not in (None, '') and (not isinstance(scope, str) or book['id'] not in scope.split(',')):
-            raise IcostError('ACCOUNT_BOOK_MISMATCH', f'Account {cash_acct["title"]!r} is restricted from book {book["title"]!r}')
-        book_id = book['id']
+        if scope not in (None, ''):
+            tokens = scope.split(',') if isinstance(scope, str) else []
+            allowed = any(tok in ('default', '') for tok in tokens) if is_default_book(book) else (book['id'] in tokens)
+            if not isinstance(scope, str) or not allowed:
+                raise IcostError('ACCOUNT_BOOK_MISMATCH', f'Account {cash_acct["title"]!r} is restricted from book {book["title"]!r}')
+        book_id = None if is_default_book(book) else book['id']
 
     note = getattr(options, 'note', None) or ''
     if len(note) > 2000 or '\0' in note:

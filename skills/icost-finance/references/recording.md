@@ -40,11 +40,12 @@ python3 ~/.codex/skills/icost-finance/scripts/finance_helper.py suggest \
 使用 `subprocess.run([...], capture_output=True, text=True, timeout=90)`，先解析 stdout JSON，再处理退出码。`apiVersion` 必须是 2；需要其它版本时先核实契约。
 
 ```text
-~/Code/icost-cli/bin/icost record add --type expense --book 账本ID
+~/Code/icost-cli/bin/icost record add --type expense --book <账本ID或default>
   --category 分类ID --account 账户ID --amount 30.00 --currency CNY
   --date YYYY-MM-DD --time HH:mm --note 午饭 --request-id 本次固定ID
   --dry-run --json
 ```
+（内置默认账本 `--book default` / `默认账本` 会按 iCost URL Scheme 协议自动省略 URL `book` 参数，使 App 写入 `mutipleBookPkey=null` 并匹配默认分类。）
 
 预演成功且意图与用户指令一致后，以完全相同字段将 `--dry-run` 换成 `--confirm`。这一步由助手执行，无需让用户复制命令或再次批准同一笔。未指定账户且也无法推断时，询问候选；不能为了快速通过而静默改成无账户。
 

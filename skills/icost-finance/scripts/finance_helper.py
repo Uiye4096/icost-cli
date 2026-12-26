@@ -19,8 +19,9 @@ if not (ROOT / 'icost_requests.py').is_file():
     ROOT = Path.home() / 'Code/icost-cli'
 sys.path.insert(0, str(ROOT))
 from icost_reader import IcostError, capture
-from icost_requests import (TIMEZONE, RECORD_TYPES, active_books, resolve,
-                            select_account, prepare, matching_record, request_id)
+from icost_requests import (TIMEZONE, RECORD_TYPES, active_books, is_default_book, resolve,
+                            resolve_book_ref, same_book_id, select_account, prepare,
+                            matching_record, request_id)
 from export_finance import prepare as prepare_snapshot, capture_finance
 from icost_importer import COLUMNS, MAX_ROWS, MAX_BYTES
 
@@ -50,7 +51,7 @@ def snapshot_file(path):
 
 
 def suggest(data, book, currency, kind='expense', category=None, merchant=None):
-    selected = resolve(active_books(data['books']), book)
+    selected = resolve_book_ref(active_books(data['books']), book)
     eligible = {}
     for account in data['accounts']:
         try:
@@ -63,7 +64,7 @@ def suggest(data, book, currency, kind='expense', category=None, merchant=None):
     for row in data['records']:
         date = dt.date.fromisoformat(row['date'])
         if (row['status'] in (0, 1) and row['type'] == RECORD_TYPES[kind] and
-                row['bookId'] == selected['id'] and row['currency'] == currency and
+                same_book_id(row['bookId'], selected['id']) and row['currency'] == currency and
                 0 <= (reference-date).days < 90 and
                 not row.get('excludedReasons') and
                 not (row.get('remark') or '').startswith('icost-cli:')):

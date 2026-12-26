@@ -160,7 +160,11 @@ test('rejects invalid actions, unbounded queries and nonnumeric dates', () => {
   }
 });
 test('only active books and undeleted, unarchived categories are projected', () => {
-  assert.deepEqual(read({action: 'books'}).data.items.map(row => row.id), ['book-1']);
+  const books = read({action: 'books'}).data.items;
+  assert.deepEqual(books.map(row => row.id), ['default', 'book-1']);
+  assert.equal(books[0].isBuiltinDefault, true);
+  assert.equal(books[0].name, 'default');
+  assert.equal(books[1].isBuiltinDefault, false);
   assert.deepEqual(read({action: 'categories', bookId: 'book-1'}).data.items.map(row => row.id), ['cat-1']);
 });
 test('accounts expose raw price and all names remain visible to write preflight', () => {
@@ -221,7 +225,7 @@ test('marker lookup finds changed notes but never matches a longer request ID', 
   const data = read({action: 'context', bookId: 'book-1', marker: 'icost-cli:request-1'}).data;
   assert.equal(data.matchCount, 1);
   assert.equal(data.records[0].id, 'r1');
-  assert.equal(data.books.length, 3); // Includes inactive names for conservative write collision checks.
+  assert.equal(data.books.length, 4); // Includes built-in default + inactive names for conservative write collision checks.
   assert.equal(data.categories.length, 4);
 });
 test('status one records are listed and found by marker; deleted and unknown statuses are excluded', () => {
@@ -297,7 +301,7 @@ test('finance exports one bounded all-book snapshot including orphan book refere
   const result=read({action:'finance',fromEpochMs:start-1000,toEpochMs:start+86400000}).data;
   assert.deepEqual(result.records.map(r=>r.id),['r1','r4','r5','r6']);
   assert.equal(result.total,4);
-  assert.equal(result.books.length,3);
+  assert.equal(result.books.length,4);
   assert.equal(result.categories.length,5);
   assert.equal(result.accounts.length,4);
 });
@@ -383,7 +387,7 @@ test('fullAudit and writeContext claimId return full active history and claim gr
 
 test('books includeArchived, budgets, and v0.9 writeContext selectors work safely', () => {
   const allBooks = read({action: 'books', includeArchived: true}).data.items;
-  assert.deepEqual(allBooks.map(b => b.id), ['book-1', 'book-2']);
+  assert.deepEqual(allBooks.map(b => b.id), ['default', 'book-1', 'book-2']);
   const budgets = read({action: 'budgets'}).data;
   assert.deepEqual(budgets.items, []);
   const wc = read({action: 'writeContext', batchId: 'request-1', bookId: 'book-2', refundKey: 'missing', feeKey: 'missing', includeRecordPkeys: true}).data;
@@ -416,4 +420,82 @@ test('v1.0 regularPlans, templates, images, systemTables and writeContext select
   assert.throws(() => validateRequest({action: 'writeContext', combinationId: ''}));
   assert.throws(() => validateRequest({action: 'writeContext', includeRegularPlans: 'yes'}));
   assert.throws(() => validateRequest({action: 'writeContext', includeTemplates: 'yes'}));
+});
+
+test('builtin default book projects ICMutipleBookDefaultStyleModel, null/empty categories & records, and allBooks queries', () => {
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'icost-cli-'));
+  fs.chmodSync(other, 0o700);
+  const target = path.join(other, 'snapshot.realm');
+  try {
+    const defSchemas = [
+      ...schemas.filter(s => s.name !== 'ICRecordTypeModelV2'),
+      {name: 'ICRecordTypeModelV2', primaryKey: 'pKey', properties: {
+        pKey: 'string', title: 'string', bookId: 'string?', type: 'int', level: 'int', status: 'int',
+        isDeleted: 'bool', isArchived: 'bool', releatedTypePkey: 'string?', imageName: 'string',
+        index: 'int', iconColorHex: 'string?', iconStyle: 'int', isDefault: 'int', customIconUrl: 'string?',
+        timestamp: 'double', modifyTp: 'double', syncStatus: 'int',
+      }},
+      {name: 'ICMutipleBookDefaultStyleModel', primaryKey: 'pKey', properties: {
+        pKey: 'string', title: 'string?', iconName: 'string?', iconColorHex: 'string?',
+        customIconUrl: 'string?', iconStyle: 'int', isArchived: 'bool', currency: 'string?',
+        status: 'int', syncStatus: 'int', modifyTp: 'double', timestamp: 'double',
+      }},
+    ];
+    const realm = new Realm({path: target, schema: defSchemas, schemaVersion: SCHEMA});
+    realm.write(() => {
+      realm.create('ICMutipleBookModel', {pKey: 'book-1', title: '日常', currency: 'CNY', status: 0, isArchived: false});
+      realm.create('ICMutipleBookDefaultStyleModel', {
+        pKey: 'style-1', title: '主账本', iconName: 'food_1', iconColorHex: '#50ABF3',
+        customIconUrl: null, iconStyle: 0, isArchived: false, currency: 'CNY',
+        status: 0, syncStatus: 1, modifyTp: 200, timestamp: 100,
+      });
+      for (const cat of [
+        {pKey: '0food', title: '餐饮', bookId: '', status: 1},
+        {pKey: 'def-null', title: '咖啡', bookId: null, status: 0},
+        {pKey: 'def-del', title: '已删', bookId: '', status: 1, isDeleted: true},
+        {pKey: 'def-arch', title: '已归档', bookId: null, status: 0, isArchived: true},
+        {pKey: 'b1-cat', title: '日用', bookId: 'book-1', status: 0},
+      ]) {
+        realm.create('ICRecordTypeModelV2', {
+          type: 0, level: 0, isDeleted: false, isArchived: false, releatedTypePkey: null,
+          imageName: 'food_1', index: 0, iconColorHex: null, iconStyle: 0, isDefault: 0,
+          customIconUrl: null, timestamp: 0, modifyTp: 0, syncStatus: 1, ...cat,
+        });
+      }
+      realm.create('ICRecordModel', record('def-r-null', {mutipleBookPkey: null, typePkey: '0food', status: 1, timestamp: start + 1000}));
+      realm.create('ICRecordModel', record('def-r-empty', {mutipleBookPkey: '', typePkey: 'def-null', status: 0, timestamp: start + 2000}));
+      realm.create('ICRecordModel', record('def-r-del', {mutipleBookPkey: null, status: 2, timestamp: start + 3000}));
+      realm.create('ICRecordModel', record('b1-r1', {mutipleBookPkey: 'book-1', typePkey: 'b1-cat', status: 0, timestamp: start + 4000}));
+    });
+    realm.close();
+    fs.chmodSync(target, 0o600);
+
+    const books = read({action: 'books'}, target).data.items;
+    assert.deepEqual(books.map(b => b.id), ['default', 'book-1']);
+    assert.equal(books[0].title, '主账本');
+    assert.equal(books[0].name, 'default');
+    assert.equal(books[0].isBuiltinDefault, true);
+    assert.equal(books[0].styleId, 'style-1');
+
+    const cats = read({action: 'categories', bookId: 'default'}, target).data.items;
+    assert.deepEqual(cats.map(c => c.id).sort(), ['0food', 'def-null']);
+
+    const defRecs = read({action: 'records', bookId: 'default', limit: 20, offset: 0}, target).data;
+    assert.equal(defRecs.total, 2);
+    assert.deepEqual(defRecs.items.map(r => r.id), ['def-r-empty', 'def-r-null']);
+
+    const allRecs = read({action: 'records', allBooks: true, limit: 20, offset: 0}, target).data;
+    assert.equal(allRecs.total, 3);
+    assert.deepEqual(allRecs.items.map(r => r.id), ['b1-r1', 'def-r-empty', 'def-r-null']);
+
+    const ctxDefault = read({action: 'context', book: '默认账本', marker: 'icost-cli:x'}, target).data;
+    assert.deepEqual(ctxDefault.categories.map(c => c.id).sort(), ['0food', 'def-arch', 'def-del', 'def-null']);
+    const ctxTitle = read({action: 'context', book: '主账本', marker: 'icost-cli:x'}, target).data;
+    assert.equal(ctxTitle.categories.length, 4);
+
+    assert.throws(() => validateRequest({action: 'records', allBooks: true, bookId: 'default', limit: 20, offset: 0}));
+    assert.throws(() => validateRequest({action: 'records', allBooks: 'yes', limit: 20, offset: 0}));
+  } finally {
+    fs.rmSync(other, {recursive: true, force: true});
+  }
 });

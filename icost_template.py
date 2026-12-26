@@ -32,7 +32,8 @@ from icost_reader import IcostError
 from icost_realm import _plan_hash, fixed_amount, tx_create, tx_update
 from icost_reconcile import _parse_date_range
 from icost_reimburse import _deterministic_pkey
-from icost_requests import TIMEZONE, active_books, active_categories, resolve
+from icost_requests import (TIMEZONE, active_books, active_categories, categories_for_book,
+                            is_default_book, resolve, resolve_book_ref, same_book_id)
 import icost_realm as _realm_module
 
 
@@ -106,7 +107,8 @@ def format_template_list(data: dict, *, book: str | None = None, plan_type: str 
     books_by_id = {b['id']: b for b in data.get('books', [])}
     accounts_by_id = {a['id']: a for a in data.get('accounts', [])}
     categories_by_id = {c['id']: c for c in data.get('categories', [])}
-    book_id = resolve(active_books(data.get('books', [])), book)['id'] if book else None
+    selected_book = resolve_book_ref(active_books(data.get('books', [])), book) if book else None
+    book_id = (None if is_default_book(selected_book) else selected_book['id']) if selected_book else None
     type_map = {'expense': 0, 'income': 1, 'transfer': 3}
 
     items = []
@@ -115,7 +117,7 @@ def format_template_list(data: dict, *, book: str | None = None, plan_type: str 
             if row.get('status') == 2 or row.get('isHidden') or row.get('sourceType') == 1:
                 continue
         proj = _project_template(row, books_by_id, categories_by_id, accounts_by_id)
-        if book_id is not None and proj.get('bookId') != book_id:
+        if selected_book is not None and not same_book_id(proj.get('bookId'), book_id):
             continue
         if plan_type != 'all' and proj.get('type') != type_map[plan_type]:
             continue
@@ -179,8 +181,9 @@ def _plan_template_create(options, ctx: dict) -> dict:
         if t.get('status') != 2 and (t.get('templateName') or '').casefold() == name.casefold():
             raise IcostError('DUPLICATE_TEMPLATE_NAME', f'Template {name!r} already exists')
 
-    book = resolve(active_books(ctx.get('books', [])), options.book) if getattr(options, 'book', None) else None
-    book_id = book['id'] if book else None
+    book = resolve_book_ref(active_books(ctx.get('books', [])), options.book) if getattr(options, 'book', None) else None
+    book_id = None if (book is None or is_default_book(book)) else book['id']
+    scope_book_id = ('default' if is_default_book(book) else book['id']) if book else None
     accounts = ctx.get('accounts', [])
 
     cur = currency_code(options.currency) if getattr(options, 'currency', None) else None
@@ -190,18 +193,17 @@ def _plan_template_create(options, ctx: dict) -> dict:
         if getattr(options, 'category', None):
             if not book:
                 raise IcostError('INVALID_ARGUMENTS', '--book is required when specifying --category')
-            cats = [c for c in active_categories(ctx.get('categories', []))
-                    if c.get('bookId') == book['id'] and c.get('type') == rtype]
+            cats = categories_for_book(ctx.get('categories', []), book_id, record_type=rtype, active_only=True)
             cat = resolve(cats, options.category)
         if getattr(options, 'account', None):
-            acct = _active_non_debt_account(accounts, options.account, cur, book_id)
+            acct = _active_non_debt_account(accounts, options.account, cur, scope_book_id)
             cur = cur or (acct.get('currency') or 'CNY')
     else:
         if getattr(options, 'from_account', None):
-            from_acct = _active_non_debt_account(accounts, options.from_account, cur, book_id)
+            from_acct = _active_non_debt_account(accounts, options.from_account, cur, scope_book_id)
             cur = cur or (from_acct.get('currency') or 'CNY')
         if getattr(options, 'to_account', None):
-            to_acct = _active_non_debt_account(accounts, options.to_account, cur, book_id)
+            to_acct = _active_non_debt_account(accounts, options.to_account, cur, scope_book_id)
             cur = cur or (to_acct.get('currency') or 'CNY')
         if from_acct and to_acct and from_acct['id'] == to_acct['id']:
             raise IcostError('INVALID_ARGUMENTS', '--from-account and --to-account must differ')
@@ -424,12 +426,13 @@ def format_images_list(data: dict, *, book: str | None = None,
     accounts_by_id = {a['id']: a for a in data.get('accounts', [])}
     categories_by_id = {c['id']: c for c in data.get('categories', [])}
     image_models = {m['id']: m for m in data.get('imageModels', [])}
-    book_id = resolve(active_books(data.get('books', [])), book)['id'] if book else None
+    selected_book = resolve_book_ref(active_books(data.get('books', [])), book) if book else None
+    book_id = (None if is_default_book(selected_book) else selected_book['id']) if selected_book else None
 
     items = []
     for r in data.get('records', []):
         ts = r.get('timestamp') or 0
-        if book_id is not None and r.get('bookId') != book_id:
+        if selected_book is not None and not same_book_id(r.get('bookId'), book_id):
             continue
         if from_ms is not None and ts < from_ms:
             continue

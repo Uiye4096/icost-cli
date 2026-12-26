@@ -15,12 +15,12 @@
 | 命令 | 主要参数 | data |
 | --- | --- | --- |
 | doctor | 无 | realmReadable/realmVersion/nodeVersion/modelsCount/writePolicy |
-| books list | 无 | `{items: Book[]}` |
+| books list | 无（可选 `--all`） | `{items: Book[]}`（首项为内置默认账本 `id:"default", isBuiltinDefault:true`） |
 | currencies list | 无；静态支持表，不读取实时设置 | `{items: [{code,fractionDigits}], defaultCurrency}` |
 | accounts list | --currency CODE，--all | `{items: Account[]}` |
 | accounts show NAME_OR_ID | 所有状态按 ID 或唯一名称查找 | `{item: Account}` |
-| categories list | --book NAME_OR_ID | `{items: Category[]}` |
-| records list | --book，--limit/--offset/--from/--to/--currency | `{items: Record[], total, limit, offset}` |
+| categories list | --book NAME_OR_ID（支持 `default` / `默认账本`） | `{items: Category[]}` |
+| records list | `--book NAME_OR_ID`（含 `default`）或 `--all-books`，--limit/--offset/--from/--to/--currency | `{items: Record[], total, limit, offset}` |
 | record add | 见下文 | 单条预演或执行结果 |
 | record edit | RECORD_ID，可选 --amount/--category/--note/--date/--time/--book/--account/--clear-account/--currency/--rate，v0.6 加 --tags/--add-tag/--remove-tag/--remove-tag-key/--clear-tags、--no-count/--count/--no-budget/--budget、--location/--location-short/--lat/--lng/--clear-location，--dry-run/--confirm，--plan-hash，--quit-app/--restart-app | 直接 Realm 写入预演或确认结果（含 exchangeRate/accountImpact，见下文） |
 | record delete | RECORD_ID，同样确认/恢复选项 | 软删除预演或确认结果 |
@@ -194,7 +194,7 @@ v0.5 `record edit` 额外字段（预演与确认均返回）：
 - **优惠编辑**：`record edit` 新增 `--discount AMOUNT`（`>= 0` 且 `<=` 金额，`0` 规范清空为 `null`）与 `--clear-discount`（仅限 `type=0` 支出，不改账户余额）；允许编辑无 `discountRelatedPkey` 的 `type=0` 带优惠记录。
 - **手续费管理**：`fee list [--book B] [--account A] [--from/--to] [--windowed]`、`fee show TARGET [--windowed]`、`fee set TRANSFER_ID --amount X [--account A]`、`fee delete TRANSFER_OR_FEE_ID`（仅限同币种无复杂关联 `type=3, transferType=0` 转账；维护 `type=3, transferType=1` 伴生记录及 `feePrice/feeRelatedPkey/feeInAssetPkey`，严格锚点感知扣/退余额；普通记录及跨币种拒绝 `FEE_UNSUPPORTED_RECORD`）。
 - **预算管理**：`budget list [--book B] [--type all|month|year|week] [--year Y] [--month M] [--all]`、`budget show [BUDGET_ID] [--book B --type ...]`、`budget set --book B [--type month|year|week] [--year Y] [--month M] [--week W] [--total X] [--category CAT=X ...] [--remove-category CAT ...] [--exclude-category CAT ...] [--include-category CAT ...] [--default | --no-default]`（校验 `total >= sum(top-level included categories)` 与 `parent >= sum(children)`，`--default` 同事务清理同账本同类型旧默认）、`budget delete [BUDGET_ID] [--book B --type ...]`（写 `status=2, syncStatus=0`）。
-- **账本管理**：`books list [--all]`、`books show BOOK`、`book create --name N [--currency CUR] [--icon ICON] [--color HEX] [--style 0|3] [--no-seed-categories] [--id UUID]`、`book rename BOOK --name N`、`book archive BOOK`、`book unarchive BOOK`（禁止归档默认账本 `CANNOT_ARCHIVE_DEFAULT_BOOK` 或最后一个未归档账本 `CANNOT_ARCHIVE_LAST_BOOK`；允许归档含历史记录的非默认账本，其记录保持完整并可随时 `book unarchive`）。
+- **账本管理**：`books list [--all]`、`books show BOOK`、`book create --name N [--currency CUR] [--icon ICON] [--color HEX] [--style 0|3] [--no-seed-categories] [--id UUID]`、`book rename BOOK --name N`、`book archive BOOK`、`book unarchive BOOK`（内置默认账本在 `books list` 以 `id: "default", name: "default", isDefault: true, isBuiltinDefault: true` 呈现并读取 `ICMutipleBookDefaultStyleModel`，支持 `default` / `默认账本` / 自定义标题解析，对应记录为 `mutipleBookPkey == null/""`、分类为 `bookId == null/""` 且兼容内置 `status=1`；禁止改名或归档内置默认账本 `BOOK_PROTECTED` / `CANNOT_ARCHIVE_DEFAULT_BOOK`，禁止归档最后一个未归档自建账本 `CANNOT_ARCHIVE_LAST_BOOK`；`record add`/`records import` 传 `--book default` 时省略 URL `book` 参数，`record edit --book default` 写入 `mutipleBookPkey=null`）。
 - **批量回滚与编辑**：`batch rollback BATCH_ID`、`batch edit (--batch-id ID | --ids A,B | --id ID) [--category CAT] [--append-note S] [--tags ...|--add-tag ...|--remove-tag ...|--clear-tags] [--no-count|--count] [--no-budget|--budget]`（单事务 `tx`，上限 50 条简单 `type=0/1` 记录，**`--confirm` 必须传 `--plan-hash`**；`batch rollback` 严格按 `latestAnchorsByAccount` 锚点感知回退余额）。
 
 v0.9 新增/沿用错误码：`REFUND_NOT_FOUND/REFUND_UNSUPPORTED_RECORD/ALREADY_REFUNDED/REFUND_EXCEEDS_REMAINING/REFUND_CORRUPTED_GROUP/ACCOUNT_REQUIRED/AMBIGUOUS_TARGET`、`INVALID_DISCOUNT`、`FEE_NOT_FOUND/FEE_UNSUPPORTED_RECORD/FEE_DANGLING_LINK`、`BUDGET_NOT_FOUND/BUDGET_NOT_ACTIVE/BUDGET_AMOUNT_CONFLICT`、`BOOK_NAME_INVALID/BOOK_NAME_DUPLICATE/BOOK_NAME_UNCHANGED/BOOK_ALREADY_ARCHIVED/BOOK_NOT_ARCHIVED/CANNOT_ARCHIVE_DEFAULT_BOOK/CANNOT_ARCHIVE_LAST_BOOK`、`BATCH_NOT_FOUND/BATCH_TOO_LARGE/BATCH_UNSUPPORTED_RECORD/BATCH_HETEROGENEOUS_RECORDS/PLAN_HASH_REQUIRED`（另见通用错误表中的 `INVALID_BATCH_ID`）。

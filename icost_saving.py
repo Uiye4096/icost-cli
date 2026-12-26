@@ -31,7 +31,8 @@ from icost_currencies import CURRENCY_DIGITS, currency_code
 from icost_reader import IcostError
 from icost_realm import (_decimal_or_none, _plan_hash, _record_lock_fields,
                          fixed_amount, tx_create, tx_update)
-from icost_requests import TEST_ID, TIMEZONE, active_books, canonical, resolve
+from icost_requests import (TEST_ID, TIMEZONE, active_books, canonical,
+                            is_default_book, resolve, resolve_book_ref)
 import icost_realm as _realm_module
 
 
@@ -532,19 +533,23 @@ def _resolve_transfer_context(options, ctx, currency: str):
     books = active_books(ctx.get('books', []))
     book_sel = getattr(options, 'book', None)
     if book_sel is not None:
-        book = resolve(books, book_sel)
+        book = resolve_book_ref(books, book_sel)
     else:
-        non_poc = [b for b in books if b.get('id') != TEST_ID]
+        non_poc = [b for b in books if b.get('id') != TEST_ID and not is_default_book(b)]
         if len(non_poc) == 1:
             book = non_poc[0]
         else:
             raise IcostError('INVALID_ARGUMENTS', 'Specify --book for linked transfer record')
     if book.get('id') == TEST_ID:
         raise IcostError('WRITE_SCOPE_DENIED', 'Protected PoC test book cannot carry account-linked transfers')
+    book_key = 'default' if is_default_book(book) else book['id']
     for acct in (from_acct, to_acct):
         scope = acct.get('preferBookKey')
-        if scope not in (None, '') and (not isinstance(scope, str) or book['id'] not in scope.split(',')):
-            raise IcostError('ACCOUNT_BOOK_MISMATCH', f'Account {acct["title"]!r} is restricted from book {book["title"]!r}')
+        if scope not in (None, ''):
+            tokens = scope.split(',') if isinstance(scope, str) else []
+            allowed = any(tok in ('default', '') for tok in tokens) if is_default_book(book) else (book_key in tokens)
+            if not isinstance(scope, str) or not allowed:
+                raise IcostError('ACCOUNT_BOOK_MISMATCH', f'Account {acct["title"]!r} is restricted from book {book["title"]!r}')
     return {'from': from_acct, 'to': to_acct, 'book': book}
 
 
@@ -633,7 +638,7 @@ def _plan_saving_move(kind: str, options, ctx):
             **SAVING_RECORD_DEFAULTS,
             'modifyTp': now, 'syncStatus': 0, 'status': 1, 'timestamp': ts_ms,
             'typeIconName': '转账', 'typeIconTitle': '转账', 'type': 3,
-            'price': amt_str, 'remark': note, 'mutipleBookPkey': book['id'],
+            'price': amt_str, 'remark': note, 'mutipleBookPkey': None if is_default_book(book) else book['id'],
             'fromAccountID': from_acct['id'], 'toAccountID': to_acct['id'],
             'currency': currency, 'rates': _same_currency_rates(currency),
         }

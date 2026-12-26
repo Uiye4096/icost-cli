@@ -1,6 +1,6 @@
-# icost-cli v1.0.1
+# icost-cli v1.0.2
 
-本机记账 CLI：完整覆盖 iCost 4.7.0 全部 25 张 Realm 业务/系统表（见 [25 表覆盖矩阵](docs/V10_COMPLETE_COVERAGE.md)）。当前为 **v1.0.1**：在 `v1.0.0` 完整能力基础上，将 `--restart-app` 与官方 URL 派发统一为实机验证通过的 `open -g -j` 默认隐藏后台启动，并提供 `--foreground` / `ICOST_FOREGROUND=1` 显式切前台开关；版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+本机记账 CLI：完整覆盖 iCost 4.7.0 全部 25 张 Realm 业务/系统表（见 [25 表覆盖矩阵](docs/V10_COMPLETE_COVERAGE.md)）。当前为 **v1.0.2**：在 `v1.0.1` 默认隐藏后台启动与全生命周期能力基础上，补齐对 iCost 内置「默认账本」（`ICMutipleBookDefaultStyleModel` + `mutipleBookPkey == null/""`）的完整支持，支持 `books list/show default`、`records list --book default` / `--all-books`、`categories list --book default`、`budget/record add/records import/record edit --book default`；版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## Requirements / 前提条件
 
@@ -49,7 +49,7 @@ npm test                                # 可选：离线测试（不读真实�
 
 账单助手根据实际表头做字段映射，并非所有银行格式的通用自动解析器；XLSX 文本提取使用当前环境已有的可选 openpyxl，不改变 CLI 仅接收规范 CSV 的边界。脚本只捕获私有快照、分析和准备文件，不发送记账请求。通用 `record edit/delete` 仍不支持跨币转账/手续费等复杂记录改删（请使用各自的 `transfer`/`refund`/`reimburse`/`fee`/`installment` 专用命令）；`account delete` 仅限零余额且无模板/无复杂记录（或仅含纯 `type=2` 锚点并传 `--delete-anchors`）的账户；直接 Realm 写的边界见 [V04_REALM_WRITES](docs/V04_REALM_WRITES.md)、[V06_TAGS_CATEGORIES_ACCOUNTS](docs/V06_TAGS_CATEGORIES_ACCOUNTS.md)、[V07_SAVING_ARCHIVE_DEBT](docs/V07_SAVING_ARCHIVE_DEBT.md) 与 [V11_INSTALLMENTS](docs/V11_INSTALLMENTS.md)。
 
-技能结构校验、13 项离线行为测试（1 项按环境跳过）、已安装入口的核对/CSV 导出验证及项目语法检查通过；账户候选还用已有本机快照验证过。当前全量测试覆盖 227 项 Python 单元测试、25 项 Node 测试与 13 项 skill 测试，另有 8 个可选隔离克隆集成测试文件（`test_v04_clone_integration.py` 至 `test_v11_clone_integration.py`）；真实写入只在专用测试账户/测试账本/临时实体进行，没有触碰原真实账户与真实记录。
+技能结构校验、14 项离线行为测试（1 项按环境跳过）、已安装入口的核对/CSV 导出验证及项目语法检查通过；账户候选还用已有本机快照验证过。当前全量测试覆盖 230 项 Python 单元测试、26 项 Node 测试与 14 项 skill 测试，另有 8 个可选隔离克隆集成测试文件（`test_v04_clone_integration.py` 至 `test_v11_clone_integration.py`）；真实写入只在专用测试账户/测试账本/临时实体进行，没有触碰原真实账户与真实记录。
 
 ## 安装与检查
 
@@ -73,15 +73,15 @@ ICOST_CLONE_REALM=/path/to/clone/Data/Library/'Application Support'/default.real
 **方式 A：一键下载 GitHub Release 预编译二进制（推荐）**
 
 ```sh
-./scripts/install-writer.sh          # 下载 v1.0.1 Release 资产到 bin/icost-realm-writer 并 chmod +x
+./scripts/install-writer.sh          # 下载 v1.0.2 Release 资产到 bin/icost-realm-writer 并 chmod +x
 # 或手动下载：
 curl -fL -o bin/icost-realm-writer \
-  https://github.com/Uiye4096/icost-cli/releases/download/v1.0.1/icost-realm-writer-macos-arm64
+  https://github.com/Uiye4096/icost-cli/releases/download/v1.0.2/icost-realm-writer-macos-arm64
 chmod +x bin/icost-realm-writer
 ./bin/icost doctor --json            # 确认 doctor 正常（可读性与写策略）；写命令 dry-run 会报告 writer 可用性
 ```
 
-`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.1`）、`--dest <path>`（默认 `bin/icost-realm-writer`）与 `--sha256 <hex>`（可选校验下载文件）。若对应 Release 尚未上传该附件，脚本会失败并提示改用方式 B。
+`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.2`）、`--dest <path>`（默认 `bin/icost-realm-writer`）与 `--sha256 <hex>`（可选校验下载文件）。若对应 Release 尚未上传该附件，脚本会失败并提示改用方式 B。
 
 **方式 B：从源码本地编译**
 
@@ -109,13 +109,15 @@ export REALM_CORE_BUILD=/path/to/realm-core-13.22.0/build
 
 ```sh
 ./bin/icost books list --json
+./bin/icost books show default --json            # 内置默认账本（支持 default / 默认账本 / 自定义标题）
 ./bin/icost currencies list --json
 ./bin/icost accounts list --json
 ./bin/icost accounts list --currency USD --json
 ./bin/icost accounts list --all --json
 ./bin/icost accounts show '账户ID或唯一名称' --json
-./bin/icost categories list --book '账本名称或ID' --json
-./bin/icost records list --book '账本名称或ID' --limit 20 --offset 0 --json
+./bin/icost categories list --book '账本名称、ID 或 default' --json
+./bin/icost records list --book '账本名称、ID 或 default' --limit 20 --offset 0 --json
+./bin/icost records list --all-books --limit 20 --offset 0 --json
 ./bin/icost records list --book '账本名称或ID' \
   --from 2026-11-01 --to 2026-12-01 --currency HKD --json
 ```

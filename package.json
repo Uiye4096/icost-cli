@@ -1,6 +1,6 @@
 {
   "name": "icost-cli-local-helper",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "bin": {

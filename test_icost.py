@@ -547,6 +547,90 @@ class CliTests(unittest.TestCase):
     def test_unknown_operation_does_not_initialize_state(self):
         code, result = self.run_cli(['operations', 'show', 'none'])
         self.assertEqual((code, result['code']), (1, 'OPERATION_NOT_FOUND'))
+
+    def test_builtin_default_book_and_all_books_queries_and_url_add(self):
+        self.reader.books.insert(0, {
+            'id': 'default', 'name': 'default', 'title': '主默认账本',
+            'status': 0, 'archived': False, 'isDefault': True, 'isBuiltinDefault': True,
+        })
+        self.reader.categories.extend([
+            dict(id='0food', title='餐饮', bookId='', status=1, type=0, deleted=False, archived=False),
+            dict(id='def-inc', title='工资', bookId=None, status=0, type=1, deleted=False, archived=False),
+        ])
+        for alias in ('default', '默认账本', '主默认账本'):
+            code, shown = self.run_cli(['books', 'show', alias])
+            self.assertEqual((code, shown['data']['item']['id']), (0, 'default'))
+        code, cats = self.run_cli(['categories', 'list', '--book', 'default'])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.reader.calls[-1]['bookId'], 'default')
+
+        code, recs = self.run_cli(['records', 'list', '--book', '默认账本', '--limit', '10'])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.reader.calls[-1]['bookId'], 'default')
+        self.assertEqual(recs['meta']['bookScope'], 'default')
+
+        code, all_recs = self.run_cli(['records', 'list', '--all-books', '--limit', '10'])
+        self.assertEqual(code, 0)
+        self.assertTrue(self.reader.calls[-1].get('allBooks'))
+        self.assertNotIn('bookId', self.reader.calls[-1])
+        self.assertEqual(all_recs['meta']['bookScope'], 'all-books')
+
+        for bad in (['records', 'list'], ['records', 'list', '--book', 'default', '--all-books']):
+            code, err = self.run_cli(bad)
+            self.assertEqual((code, err['code']), (1, 'INVALID_ARGUMENTS'))
+
+        # record add --book default: URL omits book= and readback matches null or "" mutipleBookPkey
+        def confirm_default(note_tag, stored_book_id):
+            req_id = f'def_add_{note_tag}'
+            args = ['record', 'add', '--book', 'default', '--category', '餐饮',
+                    '--amount', '12.50', '--request-id', req_id, '--confirm']
+            def opener(url):
+                from urllib.parse import parse_qs, urlparse
+                self.urls.append(url)
+                qs = parse_qs(urlparse(url).query)
+                self.assertNotIn('book', qs)
+                self.assertEqual(qs['category'], ['餐饮'])
+                self.reader.records.append({
+                    'id': f'REC-{note_tag}', 'bookId': stored_book_id, 'categoryId': '0food',
+                    'amount': '12.50', 'currency': 'CNY', 'type': 0, 'status': 1,
+                    'remark': f'icost-cli:{req_id}', 'accountId': None,
+                    'fromAccountId': None, 'toAccountId': None,
+                    'noCount': False, 'noBudget': False, 'timestamp': 1793635200000,
+                })
+            state_dir = Path(self.temp.name) / f'state-{note_tag}'
+            with redirect_stdout(io.StringIO()) as out:
+                c = icost.main(args + ['--json'], reader=self.reader, opener=opener, directory=state_dir)
+            res = json.loads(out.getvalue())
+            self.assertEqual((c, res['status']), (0, 'confirmed'), res)
+
+        confirm_default('null', None)
+        confirm_default('empty', '')
+
+        # CSV import with book=default / 默认账本 omits book= in URL
+        csv_path = Path(self.temp.name) / 'default_book.csv'
+        csv_path.write_text(
+            'type,book,category,amount,currency,date,note\n'
+            'expense,default,餐饮,9.90,CNY,2026-12-27,默认账本测试\n'
+            'income,默认账本,工资,100.00,CNY,2026-12-27,薪资\n',
+            encoding='utf-8',
+        )
+        # Provide catalog action on reader
+        orig_reader = self.reader
+        def cat_reader(q):
+            if q['action'] == 'catalog':
+                return {'data': {'books': copy.deepcopy(orig_reader.books),
+                                 'categories': copy.deepcopy(orig_reader.categories),
+                                 'accounts': copy.deepcopy(orig_reader.accounts)},
+                        'meta': {'sourceChangedAfterCapture': False}}
+            return orig_reader(q)
+        with redirect_stdout(io.StringIO()) as out:
+            c = icost.main(['records', 'import', '--file', str(csv_path), '--batch-id', 'defcsv', '--dry-run', '--json'],
+                           reader=cat_reader, opener=self.urls.append, directory=self.directory)
+        imp = json.loads(out.getvalue())
+        self.assertEqual((c, imp['status']), (0, 'dry-run'), imp)
+        for r in imp['data']['rows']:
+            self.assertEqual(r['intent']['bookId'], 'default')
+            self.assertNotIn('book=', r['url'])
         self.assertFalse(self.directory.exists())
 
 

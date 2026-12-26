@@ -990,6 +990,56 @@ class V04Tests(unittest.TestCase):
             self.assertEqual(code, 0, output.getvalue())
             self.assertEqual(run_mock.call_args.args[0], ['/usr/bin/open', '-b', icost_realm.APP_BUNDLE])
 
+    def test_record_edit_builtin_default_book_null_and_empty_consistency(self):
+        # Add default book + global status=1 and status=0 categories + default-book records (None and '')
+        self.fixture.books.insert(0, {
+            'id': 'default', 'name': 'default', 'title': '主默认账本',
+            'status': 0, 'archived': False, 'isDefault': True, 'isBuiltinDefault': True,
+        })
+        self.fixture.categories.extend([
+            {'id': '0food', 'title': '餐饮', 'bookId': '', 'type': 0, 'status': 1,
+             'archived': False, 'deleted': False, 'iconName': 'food_1'},
+            {'id': 'def-cat2', 'title': '咖啡', 'bookId': None, 'type': 0, 'status': 0,
+             'archived': False, 'deleted': False, 'iconName': 'coffee_1'},
+        ])
+        self.fixture.records['DEF-NULL'] = {
+            **self.fixture.records['REC1'], 'id': 'DEF-NULL', 'bookId': None,
+            'categoryId': '0food', 'categoryIconTitle': '餐饮', 'categoryIconName': 'food_1',
+            'accountId': None, 'remark': 'null book', 'status': 1,
+        }
+        self.fixture.records['DEF-EMPTY'] = {
+            **self.fixture.records['REC1'], 'id': 'DEF-EMPTY', 'bookId': '',
+            'categoryId': 'def-cat2', 'categoryIconTitle': '咖啡', 'categoryIconName': 'coffee_1',
+            'accountId': None, 'remark': 'empty book', 'status': 0,
+        }
+
+        # Edit existing default-book records (both null and "") without specifying --book
+        code, res = self.confirm(['record', 'edit', 'DEF-NULL', '--amount', '18.00', '--category', '咖啡'])
+        self.assertEqual((code, res['status']), (0, 'confirmed'), res)
+        self.assertIsNone(self.fixture.records['DEF-NULL']['bookId'])
+        self.assertEqual(self.fixture.records['DEF-NULL']['categoryId'], 'def-cat2')
+
+        code, res = self.confirm(['record', 'edit', 'DEF-EMPTY', '--note', 'updated empty book'])
+        self.assertEqual((code, res['status']), (0, 'confirmed'), res)
+        self.assertEqual(self.fixture.records['DEF-EMPTY']['bookId'], '')
+
+        # --book default on DEF-EMPTY alone -> NO_CHANGE (already in default book)
+        code, err = self.run_cli(['record', 'edit', 'DEF-EMPTY', '--book', 'default'])
+        self.assertEqual((code, err['code']), (1, 'NO_CHANGE'))
+
+        # Move custom-book REC1 -> --book default (sets mutipleBookPkey to None)
+        # First clear account so we test pure book+category move cleanly
+        code, res = self.confirm(['record', 'edit', 'REC1', '--book', 'default', '--category', '餐饮'])
+        self.assertEqual((code, res['status']), (0, 'confirmed'), res)
+        self.assertIsNone(self.fixture.records['REC1']['bookId'])
+        self.assertEqual(self.fixture.records['REC1']['categoryId'], '0food')
+        self.assertEqual(res['data']['after']['book'], '主默认账本')
+
+        # Move DEF-EMPTY -> custom book ('日常')
+        code, res = self.confirm(['record', 'edit', 'DEF-EMPTY', '--book', '日常', '--category', '餐饮日常'])
+        self.assertEqual((code, res['status']), (0, 'confirmed'), res)
+        self.assertEqual(self.fixture.records['DEF-EMPTY']['bookId'], DAILY_BOOK)
+
 
 if __name__ == '__main__':
     unittest.main()

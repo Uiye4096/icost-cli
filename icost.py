@@ -18,8 +18,8 @@ from icost_reader import IcostError, capture
 from icost_currencies import CURRENCY_DIGITS, currency_code, currency_items
 
 from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, request_id, amount_text, date_epoch,
-                            resolve, active_books, active_categories, canonical,
-                            validate_write_options, marker, prepare, matching_record,
+                            resolve, resolve_book_ref, is_default_book, active_books, active_categories,
+                            canonical, validate_write_options, marker, prepare, matching_record,
                             foreground_env)
 
 API_VERSION = 2
@@ -233,8 +233,10 @@ def parser():
             actions.add_parser('groups', help='List asset groups')
         if name == 'categories':
             add_icon_options(actions.add_parser('icons', help='List/search the offline category icon catalog'))
-        if name in ('categories', 'records'):
-            action.add_argument('--book', required=True, help='Exact active name or stable ID')
+            action.add_argument('--book', required=True, help='Exact active name, stable ID, or "default"')
+        if name == 'records':
+            action.add_argument('--book', help='Filter by active book name, stable ID, or "default"')
+            action.add_argument('--all-books', action='store_true', help='Query across all books including the built-in default book')
         if name == 'records':
             action.add_argument('--limit', type=int, default=20)
             action.add_argument('--offset', type=int, default=0)
@@ -1597,6 +1599,15 @@ def execute(options, reader, opener, directory):
                 'emojiWrites': 'refused (ICON_STYLE_UNVERIFIED)',
                 'colorFormats': ['#RRGGBB', '#AARRGGBB'],
             },
+            'defaultBookSupport': {
+                'bookId': 'default',
+                'aliases': ['default', '默认账本'],
+                'recordStorage': 'ICRecordModel.mutipleBookPkey == null or ""',
+                'categoryStorage': 'ICRecordTypeModelV2.bookId == null or "" (status 0 or 1)',
+                'styleSource': 'ICMutipleBookDefaultStyleModel',
+                'recordsListAllBooks': '--all-books',
+                'urlScheme': 'omits book query parameter when writing to built-in default book',
+            },
             'requiresConfirmation': True, 'realBooksAllowed': True,
             'launchPolicy': 'hidden-background',
             'financialAggregation': False, 'csvImport': True,
@@ -1689,7 +1700,7 @@ def execute(options, reader, opener, directory):
                     'discount': 'record edit --discount / --clear-discount (intra-record discountPrice >= 0 and <= amount on type=0 expenses)',
                     'fee': 'fee list/show/set/delete for plain same-currency type=3, transferType=0 transfers (type=3, transferType=1 partner, anchor-aware balance; ordinary records & cross-currency guarded)',
                     'budget': 'budget list/show/set/delete (ICBudgetModel month/year/week total & category budgets, noCountCategory, isDefault, total >= top-level category sum)',
-                    'book': 'books list [--all] / books show + book create (with preset categories) / rename / archive / unarchive (ICMutipleBookModel)',
+                    'book': 'books list [--all] / books show (includes built-in default book id="default") + book create (with preset categories) / rename / archive / unarchive (ICMutipleBookModel)',
                     'batch': 'batch rollback <batch-id> + batch edit (--batch-id or --ids/--id; single Realm tx, requires --plan-hash on --confirm, anchor-aware rollback)',
                 },
                 'v08Capabilities': {
@@ -1731,10 +1742,14 @@ def execute(options, reader, opener, directory):
             query['includeArchived'] = True
         response = reader(query)
         if options.action == 'show':
-            response['data'] = {'item': resolve(response['data']['items'], options.book)}
+            response['data'] = {'item': resolve_book_ref(response['data']['items'], options.book, active_only=False)}
         return {'status': 'ok', **response}
     start = end = currency = None
     if options.command == 'records':
+        if getattr(options, 'all_books', False) and getattr(options, 'book', None) is not None:
+            raise IcostError('INVALID_ARGUMENTS', 'Use either --book or --all-books, not both')
+        if not getattr(options, 'all_books', False) and not getattr(options, 'book', None):
+            raise IcostError('INVALID_ARGUMENTS', 'records list requires --book <name|id|default> or --all-books')
         if options.currency is not None:
             currency = currency_code(options.currency)
         if not 1 <= options.limit <= 500 or not 0 <= options.offset <= 1000000:
@@ -1742,9 +1757,14 @@ def execute(options, reader, opener, directory):
         start, end = date_epoch(options.from_date), date_epoch(options.to_date)
         if start is not None and end is not None and start >= end:
             raise IcostError('INVALID_DATE_RANGE', 'Expected from < to for half-open [from,to) dates')
-    books = reader({'action': 'books'})
-    book = resolve(active_books(books['data']['items']), options.book)
-    request = {'action': options.command, 'bookId': book['id']}
+    if options.command == 'records' and getattr(options, 'all_books', False):
+        request = {'action': 'records', 'allBooks': True}
+        book_scope = 'all-books'
+    else:
+        books = reader({'action': 'books'})
+        book = resolve_book_ref(active_books(books['data']['items']), options.book)
+        request = {'action': options.command, 'bookId': book['id']}
+        book_scope = book['id']
     if currency is not None:
         request['currency'] = currency
     if options.command == 'records':
@@ -1755,6 +1775,7 @@ def execute(options, reader, opener, directory):
     if options.command == 'records':
         response.setdefault('meta', {})['dateTimezone'] = 'Asia/Shanghai'
         response['meta']['dateInterval'] = '[from,to)'
+        response['meta']['bookScope'] = book_scope
     return {'status': 'ok', **response}
 
 

@@ -19,7 +19,8 @@ import re
 from icost_currencies import CURRENCY_DIGITS
 from icost_reader import IcostError
 from icost_realm import (_decimal_or_none, _rate_from_rates_json, _table_cross_rate)
-from icost_requests import TIMEZONE, active_books, resolve
+from icost_requests import (TIMEZONE, active_books, is_default_book,
+                            is_default_book_id, resolve, resolve_book_ref, same_book_id)
 
 UUID_RE = re.compile(r'^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$')
 WINDOW_MAX_DAYS = 365
@@ -742,7 +743,8 @@ def format_dedupe(data: dict, *, window_seconds: int = 120,
     accounts_by_id = {a['id']: a for a in data.get('accounts', [])}
     categories_by_id = {c['id']: c for c in data.get('categories', [])}
 
-    book_id = resolve(active_books(data.get('books', [])), book)['id'] if book else None
+    selected_book = resolve_book_ref(active_books(data.get('books', [])), book) if book else None
+    book_id = (None if is_default_book(selected_book) else selected_book['id']) if selected_book else None
     account_id = resolve([a for a in data.get('accounts', []) if a.get('status') == 1], account)['id'] if account else None
 
     records = [r for r in data.get('records', []) if r.get('status') in (0, 1) and r.get('type') != 2]
@@ -750,7 +752,7 @@ def format_dedupe(data: dict, *, window_seconds: int = 120,
     for r in records:
         if not include_transfers and r.get('type') == 3:
             continue
-        if book_id is not None and r.get('bookId') != book_id:
+        if selected_book is not None and not same_book_id(r.get('bookId'), book_id):
             continue
         if account_id is not None and account_id not in (r.get('accountId'), r.get('fromAccountId'), r.get('toAccountId')):
             continue
@@ -824,7 +826,8 @@ def format_dedupe(data: dict, *, window_seconds: int = 120,
                     'date': dt.datetime.fromtimestamp((r.get('timestamp') or 0) / 1000, TIMEZONE).strftime('%Y-%m-%d'),
                     'time': dt.datetime.fromtimestamp((r.get('timestamp') or 0) / 1000, TIMEZONE).strftime('%H:%M:%S'),
                     'bookId': r.get('bookId'),
-                    'book': (books_by_id.get(r.get('bookId')) or {}).get('title'),
+                    'book': (books_by_id.get('default') if is_default_book_id(r.get('bookId'))
+                             else books_by_id.get(r.get('bookId')) or {}).get('title'),
                     'categoryId': r.get('categoryId'),
                     'category': (categories_by_id.get(r.get('categoryId')) or {}).get('title') or r.get('categoryIconTitle'),
                     'remark': r.get('remark'),

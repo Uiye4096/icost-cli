@@ -37,7 +37,7 @@ from icost_realm import (_decimal_or_none, _parse_date, _parse_time, _plan_hash,
                          _record_lock_fields, fixed_amount, tx_create, tx_update)
 from icost_reconcile import _parse_date_range, _quantize, account_latest_anchor, is_after_anchor
 from icost_reimburse import _deterministic_pkey, _record_defaults
-from icost_requests import TIMEZONE, active_books, resolve
+from icost_requests import TIMEZONE, active_books, is_default_book, resolve, resolve_book_ref, same_book_id
 from icost_transfer import _saving_linked_record_ids
 import icost_realm as _realm_module
 
@@ -241,7 +241,8 @@ def format_refund_list(data: dict, *, status: str = 'all', book: str | None = No
     books_by_id = {b['id']: b for b in data.get('books', [])}
     accounts_by_id = {a['id']: a for a in data.get('accounts', [])}
     categories_by_id = {c['id']: c for c in data.get('categories', [])}
-    book_id = resolve(active_books(data.get('books', [])), book)['id'] if book else None
+    selected_book = resolve_book_ref(active_books(data.get('books', [])), book) if book else None
+    book_id = (None if is_default_book(selected_book) else selected_book['id']) if selected_book else None
     acct_id = resolve([a for a in data.get('accounts', []) if a.get('status') == 1], account)['id'] if account else None
 
     groups = _build_refund_groups(data.get('records', []), accounts_by_id, categories_by_id, books_by_id)
@@ -250,7 +251,7 @@ def format_refund_list(data: dict, *, status: str = 'all', book: str | None = No
         if status != 'all' and g['status'] != status:
             continue
         members = g['origins'] + g['refunds']
-        if book_id is not None and not any(m.get('bookId') == book_id for m in members):
+        if selected_book is not None and not any(same_book_id(m.get('bookId'), book_id) for m in members):
             continue
         if acct_id is not None and not any(m.get('accountId') == acct_id for m in members):
             continue
@@ -404,14 +405,15 @@ def format_fee_list(data: dict, *, book: str | None = None, account: str | None 
     from_ms, to_ms = _parse_date_range(from_date, to_date)
     books_by_id = {b['id']: b for b in data.get('books', [])}
     accounts_by_id = {a['id']: a for a in data.get('accounts', [])}
-    book_id = resolve(active_books(data.get('books', [])), book)['id'] if book else None
+    selected_book = resolve_book_ref(active_books(data.get('books', [])), book) if book else None
+    book_id = (None if is_default_book(selected_book) else selected_book['id']) if selected_book else None
     acct_id = resolve([a for a in data.get('accounts', []) if a.get('status') == 1], account)['id'] if account else None
 
     items = _build_fee_items(data.get('records', []), accounts_by_id, books_by_id)
     filtered = []
     for item in items:
         sides = [s for s in (item['main'], item['fee']) if s is not None]
-        if book_id is not None and not any(s.get('bookId') == book_id for s in sides):
+        if selected_book is not None and not any(same_book_id(s.get('bookId'), book_id) for s in sides):
             continue
         if acct_id is not None and not any(acct_id in (s.get('accountId'), s.get('fromAccountId'), s.get('toAccountId')) for s in sides):
             continue

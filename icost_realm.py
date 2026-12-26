@@ -48,7 +48,9 @@ import uuid
 from icost_currencies import CURRENCY_DIGITS, currency_code
 from icost_reader import IcostError, LIVE_REALM, capture as _raw_capture, digest as _digest
 from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, active_books, active_categories,
-                            amount_text, canonical, date_epoch, foreground_env, resolve)
+                            amount_text, canonical, categories_for_book, date_epoch,
+                            foreground_env, is_default_book, is_default_book_id,
+                            resolve, resolve_book_ref, same_book_id, synthetic_default_book)
 
 ROOT = Path(__file__).resolve().parent
 WRITER_PATH = ROOT / 'bin' / 'icost-realm-writer'
@@ -798,6 +800,9 @@ def _validate_existing_amount(value, currency):
 # --------------------------------------------------------------------------- projections
 
 def _book_name(ctx, book_id):
+    if is_default_book_id(book_id):
+        b = next((b for b in ctx.get('books', []) if is_default_book(b)), None)
+        return b.get('title') if b else synthetic_default_book()['title']
     return next((b.get('title') for b in ctx.get('books', []) if b.get('id') == book_id), None)
 
 
@@ -1292,7 +1297,7 @@ def _changes_list(before, after):
                     'to': after['account'] or after['accountId']})
     if before['remark'] != after['remark']:
         out.append({'field': 'remark', 'from': before['remark'], 'to': after['remark']})
-    if before['bookId'] != after['bookId']:
+    if (before.get('bookId') or None) != (after.get('bookId') or None):
         out.append({'field': 'book', 'from': before['book'] or before['bookId'],
                     'to': after['book'] or after['bookId']})
     if before['date'] != after['date']:
@@ -1546,13 +1551,16 @@ def _plan_record_edit(options, ctx):
     if options.book is not None:
         if not options.book:
             raise IcostError('INVALID_BOOK', 'Book must be a non-empty name or stable ID')
-        book = resolve(active_books(ctx.get('books', [])), options.book)
-        book_id = book['id']
-    target_book = next((b for b in ctx.get('books', []) if b.get('id') == book_id), None)
-    if target_book is None:
-        raise IcostError('INVALID_BOOK', 'Target book no longer exists in the fresh snapshot')
-    if (book_id == TEST_ID) != (target_book.get('title') == TEST_NAME):
-        raise IcostError('WRITE_SCOPE_DENIED', 'Protected test book name and stable ID must still match')
+        book = resolve_book_ref(active_books(ctx.get('books', [])), options.book)
+        book_id = None if is_default_book(book) else book['id']
+    if is_default_book_id(book_id):
+        target_book = next((b for b in ctx.get('books', []) if is_default_book(b)), synthetic_default_book())
+    else:
+        target_book = next((b for b in ctx.get('books', []) if b.get('id') == book_id), None)
+        if target_book is None:
+            raise IcostError('INVALID_BOOK', 'Target book no longer exists in the fresh snapshot')
+        if (book_id == TEST_ID) != (target_book.get('title') == TEST_NAME):
+            raise IcostError('WRITE_SCOPE_DENIED', 'Protected test book name and stable ID must still match')
 
     old_account_id = rec.get('accountId') or None
     old_account = _account_of(ctx, old_account_id) if old_account_id else None
@@ -1570,8 +1578,11 @@ def _plan_record_edit(options, ctx):
                              f"Account currency {account.get('currency')} must equal the edit currency {currency}; "
                              'pass --currency or select a matching-currency account')
         scope = account.get('preferBookKey')
-        if scope not in (None, '') and (not isinstance(scope, str) or book_id not in scope.split(',')):
-            raise IcostError('ACCOUNT_BOOK_MISMATCH', 'Account book scope does not include the target book')
+        if scope not in (None, ''):
+            tokens = scope.split(',') if isinstance(scope, str) else []
+            allowed = any(tok in ('default', '') for tok in tokens) if is_default_book_id(book_id) else (book_id in tokens)
+            if not isinstance(scope, str) or not allowed:
+                raise IcostError('ACCOUNT_BOOK_MISMATCH', 'Account book scope does not include the target book')
         account_id = account['id']
     if account_id is not None:
         account = _account_of(ctx, account_id)
@@ -1581,8 +1592,11 @@ def _plan_record_edit(options, ctx):
         # account currency: this is a cross-currency record.  The rates snapshot and
         # projected account balance are reported in the dry-run plan.
         scope = account.get('preferBookKey')
-        if scope not in (None, '') and (not isinstance(scope, str) or book_id not in scope.split(',')):
-            raise IcostError('ACCOUNT_BOOK_MISMATCH', 'Account book scope does not include the target book')
+        if scope not in (None, ''):
+            tokens = scope.split(',') if isinstance(scope, str) else []
+            allowed = any(tok in ('default', '') for tok in tokens) if is_default_book_id(book_id) else (book_id in tokens)
+            if not isinstance(scope, str) or not allowed:
+                raise IcostError('ACCOUNT_BOOK_MISMATCH', 'Account book scope does not include the target book')
     if book_id == TEST_ID and account_id is not None:
         raise IcostError('WRITE_SCOPE_DENIED', 'Protected PoC book stays account-free; select another explicit book')
 
@@ -1590,12 +1604,12 @@ def _plan_record_edit(options, ctx):
     if options.category is not None:
         if not options.category:
             raise IcostError('INVALID_CATEGORY', 'Category must be a non-empty name or stable ID')
-        candidates = [c for c in ctx.get('categories', []) if c.get('bookId') == book_id and c.get('type') == rec.get('type')]
-        category = resolve(active_categories(candidates), options.category)
-    elif book_id != rec.get('bookId'):
-        valid = (category is not None and category.get('bookId') == book_id
-                 and category.get('type') == rec.get('type') and category.get('status') == 0
-                 and not category.get('archived') and not category.get('deleted'))
+        candidates = categories_for_book(ctx.get('categories', []), book_id, record_type=rec.get('type'), active_only=True)
+        category = resolve(candidates, options.category)
+    elif not same_book_id(book_id, rec.get('bookId')):
+        valid = (category is not None and same_book_id(category.get('bookId'), book_id)
+                 and category.get('type') == rec.get('type')
+                 and bool(categories_for_book([category], book_id, record_type=rec.get('type'), active_only=True)))
         if not valid:
             raise IcostError('CATEGORY_BOOK_MISMATCH',
                              'Moving a record to another book requires --category in that book')
@@ -1755,7 +1769,7 @@ def _edit_warnings(options, rec, after, exchange=None, impact=None, account_curr
                         f"(source {table.get('sourceModelId')} at {table.get('sourceTimestampIso')}); verify the rate or pass --rate")
     if impact and any(entry.get('role') in ('same', 'new') and entry.get('projectedRawPrice') is None for entry in impact):
         warnings.append('Projected account balance is unavailable for at least one account (unreadable rawPrice or conversion); iCost still recalculates on next launch')
-    if options.book is not None and options.book != rec.get('bookId'):
+    if options.book is not None and not same_book_id(after.get('bookId'), rec.get('bookId')):
         warnings.append('Moving the record to another book changes book statistics')
     if _marker_prefix(rec.get('remark')):
         warnings.append('The existing icost-cli request marker is preserved at the start of the remark')

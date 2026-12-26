@@ -212,6 +212,53 @@ class V04CloneIntegration(unittest.TestCase):
             self.assertEqual((anchor0['amount'], anchor0['remark']), ('0', f'Adjust the amount to {symbol}0.00'))
             self.assertEqual(self.read({'action': 'accountLookup', 'accountId': chosen['id']})['data']['item']['rawPrice'], '0')
 
+    def test_default_book_queries_and_record_edit_consistency(self):
+        books = self.read({'action': 'books'})['data']['items']
+        self.assertTrue(any(b['id'] == 'default' and b.get('isBuiltinDefault') for b in books))
+        def_cats = self.read({'action': 'categories', 'bookId': 'default'})['data']['items']
+        self.assertTrue(len(def_cats) > 0)
+        exp_cat = next((c for c in def_cats if c.get('type') == 0), None)
+        self.assertIsNotNone(exp_cat)
+
+        def_recs = self.read({'action': 'records', 'bookId': 'default', 'limit': 20, 'offset': 0})['data']
+        all_recs = self.read({'action': 'records', 'allBooks': True, 'limit': 20, 'offset': 0})['data']
+        self.assertGreaterEqual(all_recs['total'], def_recs['total'])
+
+        # Move a custom-book simple record to --book default and verify mutipleBookPkey=None + default list hit
+        rec, _ = self.find_simple_record()
+        if rec and rec.get('bookId') not in (None, ''):
+            orig_book = rec['bookId']
+            orig_cat = rec['categoryId']
+            exp_cat_same_type = next((c for c in def_cats if c.get('type') == rec.get('type')), exp_cat)
+            result = self.confirm(['record', 'edit', rec['id'], '--book', 'default', '--category', exp_cat_same_type['id']])
+            self.assertIsNone(result['data']['readback']['record']['bookId'])
+            looked = self.read({'action': 'recordLookup', 'recordId': rec['id']})['data']['item']
+            self.assertIsNone(looked['bookId'])
+            # Restore back to original custom book
+            restored = self.confirm(['record', 'edit', rec['id'], '--book', orig_book, '--category', orig_cat])
+            self.assertEqual(restored['data']['readback']['record']['bookId'], orig_book)
+
+        # Edit an existing default-book record (covering null or '' mutipleBookPkey) if present
+        for want_empty in (False, True):
+            def_simple = None
+            for r in def_recs['items']:
+                if want_empty and r.get('bookId') != '':
+                    continue
+                if not want_empty and r.get('bookId') is not None:
+                    continue
+                full_r = self.read({'action': 'recordLookup', 'recordId': r['id']})['data']['item']
+                try:
+                    icost_realm.ensure_simple_record(full_r, 'edit')
+                    def_simple = full_r
+                    break
+                except IcostError:
+                    continue
+            if def_simple is not None:
+                new_note = f'clone-default-book-{"empty" if want_empty else "null"}'
+                res_def = self.confirm(['record', 'edit', def_simple['id'], '--note', new_note])
+                self.assertEqual(res_def['data']['readback']['record']['remark'], new_note)
+                self.assertEqual(res_def['data']['readback']['record']['bookId'], def_simple['bookId'])
+
 
 if __name__ == '__main__':
     unittest.main()

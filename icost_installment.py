@@ -53,7 +53,8 @@ from icost_realm import (_decimal_or_none, _parse_date, _parse_time, _plan_hash,
 from icost_reconcile import account_latest_anchor, is_after_anchor
 from icost_regular import (DEFAULT_FAR_END_MS, UUID_RE, _next_available_pkey,
                            _resolve_plan, encode_repeat_days)
-from icost_requests import MAX_RECORD_TAGS, TIMEZONE, active_books, active_categories, resolve
+from icost_requests import (MAX_RECORD_TAGS, TIMEZONE, active_books, active_categories,
+                            is_default_book, resolve, resolve_book_ref)
 import icost_realm as _realm_module
 
 
@@ -678,11 +679,12 @@ def _resolve_installment_category(
 
 def _plan_installment_create(options, ctx: dict) -> dict:
     name = _validate_name(options.name)
-    book = resolve(active_books(ctx.get('books', [])), options.book)
-    acct = _active_credit_account(ctx.get('accounts', []), options.account, book['id'])
+    book = resolve_book_ref(active_books(ctx.get('books', [])), options.book)
+    eff_book_id = None if is_default_book(book) else book['id']
+    acct = _active_credit_account(ctx.get('accounts', []), options.account, eff_book_id)
     cur = acct.get('currency') or 'CNY'
 
-    cat = _resolve_installment_category(ctx.get('categories', []), options.category, book_id=book['id'])
+    cat = _resolve_installment_category(ctx.get('categories', []), options.category, book_id=eff_book_id)
 
     _, principal_dec = fixed_amount(options.amount, cur)
     periods = options.periods
@@ -737,7 +739,7 @@ def _plan_installment_create(options, ctx: dict) -> dict:
         plan_pkey = explicit_id
     else:
         plan_pkey = _next_available_pkey('installment-plan', {
-            'name': name, 'account': acct['id'], 'book': book['id'], 'cat': cat['id'],
+            'name': name, 'account': acct['id'], 'book': eff_book_id, 'cat': cat['id'],
             'price': str(principal_dec), 'interest': str(interest_dec), 'periods': periods,
             'paid': paid_periods, 'startDate': start_date_key, 'timeKey': time_key,
             'debt': debt_mode, 'intDebt': int_debt_mode,
@@ -1030,9 +1032,9 @@ def _plan_installment_edit(options, ctx: dict) -> dict:
     old_book_id = target.get('bookId') or None
     books = active_books(ctx.get('books', []))
     if getattr(options, 'book', None) is not None:
-        book = resolve(books, options.book)
-        eff_book_id = book['id']
-        cat_book_ids = {book['id'], '', None}
+        book = resolve_book_ref(books, options.book)
+        eff_book_id = None if is_default_book(book) else book['id']
+        cat_book_ids = {eff_book_id, '', None}
     elif old_book_id:
         book = resolve(books, old_book_id)
         eff_book_id = book['id']

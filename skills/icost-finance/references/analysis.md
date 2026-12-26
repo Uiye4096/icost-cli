@@ -4,7 +4,7 @@
 
 ## 数据入口
 
-- 少量查账：`~/Code/icost-cli/bin/icost records list --book <ID> --from YYYY-MM-DD --to YYYY-MM-DD --limit 20 --json`。开始包含、结束不含，Asia/Shanghai；查总额需完整范围，不能只汇总第一页。
+- 少量查账：`~/Code/icost-cli/bin/icost records list --book <ID或default> --from YYYY-MM-DD --to YYYY-MM-DD --limit 20 --json`，或跨全部账本（含内置默认账本）使用 `--all-books`。开始包含、结束不含，Asia/Shanghai；查总额需完整范围，不能只汇总第一页。
 - 期间分析或账户习惯：`scripts/finance_helper.py snapshot --output <新私有文件>`，或自定义 `--from` / `--to`。这是同一副本内的 catalog 与记录，最多 100,000 笔，失败就报告而不是悄悄截断。使用已有 HTML 快照时，标注实际 capturedAt，不能称为实时数据。
 - 原币种金额用 Decimal 或现有 export_finance.py 的整数最小单位；不要把混合货币直接相加，不猜实时汇率。
 - 多次分页分别捕获时，不假定属于同一快照。已有快照一致性校验是必需的读取前提；sourceChangedAfterCapture=true 表示来源变化，应重建用户请求范围的证据，不能作为写入依据。
@@ -17,7 +17,7 @@
 
 账户 price/rawPrice 可能是原值或缓存，不能称为当前余额，也不推导净资产。用户问余额时明确数据限制；账户记账频率可以用记录统计，不需要解释该字段为实时余额。v0.4 的 `balance-adjust` 会创建 type=2 锚点并同步 rawPrice，iCost 随后还会按“最新锚点 ± 后续记录”重算 rawPrice；看到 type=2 记录时不要把它当支出/收入或直接求和，并说明它是余额调整而非消费。
 
-空 bookId、空字符串 bookId、缺失分类或账户引用保留原状；不能把未指定账本记录自动并入“日常”，也不能因空值而漏报范围。分类/账户按 ID 关联；名称仅用于展示。
+空 bookId、空字符串 bookId 对应内置「默认账本」（`--book default` / `默认账本`），缺失分类或账户引用保留原状；不能把默认账本历史记录自动并入“日常”，也不能因空值而漏报范围。分类/账户按 ID 关联；名称仅用于展示。
 
 ## 分析顺序
 

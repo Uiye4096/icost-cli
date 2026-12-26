@@ -23,7 +23,8 @@ from icost_realm import (_decimal_or_none, _local_time, _marker_prefix, _parse_d
                          _parse_time, _plan_hash, _record_lock_fields,
                          fixed_amount, tx_update)
 from icost_reconcile import _quantize, account_latest_anchor, is_after_anchor
-from icost_requests import TEST_ID, TEST_NAME, TIMEZONE, active_books, resolve
+from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, active_books,
+                            is_default_book, is_default_book_id, resolve, resolve_book_ref)
 import icost_realm as _realm_module
 
 
@@ -204,10 +205,10 @@ def plan_edit(options, ctx):
     if getattr(options, 'clear_book', False):
         book_id = None
     elif getattr(options, 'book', None) is not None:
-        book = resolve(active_books(ctx.get('books', [])), options.book)
+        book = resolve_book_ref(active_books(ctx.get('books', [])), options.book)
         if (book['id'] == TEST_ID) != (book.get('title') == TEST_NAME):
             raise IcostError('WRITE_SCOPE_DENIED', 'Protected test book name and stable ID must still match')
-        book_id = book['id']
+        book_id = None if is_default_book(book) else book['id']
 
     new_from = (_resolve_active_transfer_account(ctx.get('accounts', []), options.from_account, cur, book_id)
                 if getattr(options, 'from_account', None) is not None else old_from)

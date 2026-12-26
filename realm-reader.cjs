@@ -77,9 +77,21 @@ function validateRequest(request) {
        request.toEpochMs <= request.fromEpochMs || request.toEpochMs - request.fromEpochMs > 367 * 86400000)) {
     fail('INVALID_QUERY', 'Finance export requires a bounded date range of at most 367 days');
   }
-  if (['categories', 'records'].includes(request.action) &&
+  if (request.action === 'categories' &&
       (typeof request.bookId !== 'string' || !request.bookId || request.bookId.length > 512)) {
     fail('INVALID_QUERY', 'A stable book ID is required');
+  }
+  if (request.allBooks !== undefined && typeof request.allBooks !== 'boolean') {
+    fail('INVALID_QUERY', 'allBooks must be boolean');
+  }
+  if (request.action === 'records') {
+    if (request.allBooks === true) {
+      if (request.bookId !== undefined) {
+        fail('INVALID_QUERY', 'Use either bookId or allBooks, not both');
+      }
+    } else if (typeof request.bookId !== 'string' || !request.bookId || request.bookId.length > 512) {
+      fail('INVALID_QUERY', 'A stable book ID is required');
+    }
   }
   if (request.includeInactive !== undefined && typeof request.includeInactive !== 'boolean') {
     fail('INVALID_QUERY', 'includeInactive must be boolean');
@@ -439,14 +451,47 @@ function bookDetail(row) {
     customIconUrl: row.customIconUrl === undefined ? null : row.customIconUrl,
     iconStyle: row.iconStyle === undefined ? 0 : row.iconStyle,
     isDefault: Boolean(row.isDefault),
+    isBuiltinDefault: false,
     modifyTp: row.modifyTp === undefined ? 0 : row.modifyTp,
     syncStatus: row.syncStatus === undefined ? 1 : row.syncStatus,
     timestamp: row.timestamp === undefined ? 0 : row.timestamp,
   };
 }
+function builtinDefaultBook(realm, hasModel) {
+  let styleRow = null;
+  if (hasModel('ICMutipleBookDefaultStyleModel')) {
+    const styles = Array.from(realm.objects('ICMutipleBookDefaultStyleModel'))
+      .filter(r => r.status === 0 && !r.isArchived);
+    if (styles.length) {
+      styles.sort((a, b) => ((b.modifyTp || b.timestamp || 0) - (a.modifyTp || a.timestamp || 0)));
+      styleRow = styles[0];
+    }
+  }
+  return {
+    id: 'default',
+    name: 'default',
+    title: (styleRow && styleRow.title) ? styleRow.title : '默认账本',
+    status: 0,
+    archived: styleRow ? Boolean(styleRow.isArchived) : false,
+    currency: styleRow && styleRow.currency !== undefined ? styleRow.currency : null,
+    type: 0,
+    iconName: styleRow && styleRow.iconName !== undefined ? styleRow.iconName : null,
+    iconColorHex: styleRow && styleRow.iconColorHex !== undefined ? styleRow.iconColorHex : null,
+    customIconUrl: styleRow && styleRow.customIconUrl !== undefined ? styleRow.customIconUrl : null,
+    iconStyle: styleRow && styleRow.iconStyle !== undefined ? styleRow.iconStyle : 0,
+    isDefault: true,
+    isBuiltinDefault: true,
+    styleId: styleRow ? styleRow.pKey : null,
+    modifyTp: styleRow && styleRow.modifyTp !== undefined ? styleRow.modifyTp : 0,
+    syncStatus: styleRow && styleRow.syncStatus !== undefined ? styleRow.syncStatus : 1,
+    timestamp: styleRow && styleRow.timestamp !== undefined ? styleRow.timestamp : 0,
+  };
+}
 function query(realm, request) {
   const hasModel = name => realm.schema.some(m => m.name === name);
-  const allBooks = Array.from(realm.objects('ICMutipleBookModel')).map(bookDetail);
+  const customBooks = Array.from(realm.objects('ICMutipleBookModel')).map(bookDetail);
+  const defaultBook = builtinDefaultBook(realm, hasModel);
+  const allBooks = [defaultBook, ...customBooks];
   const allCategories = Array.from(realm.objects('ICRecordTypeModelV2')).map(row => ({
     id: row.pKey, title: row.title, bookId: row.bookId, type: row.type, level: row.level,
     parentId: row.releatedTypePkey, status: row.status, deleted: row.isDeleted, archived: row.isArchived,
@@ -520,8 +565,15 @@ function query(realm, request) {
     case 'accounts': return {items: allAccounts.filter(row =>
       (request.includeInactive || (row.status === 1 && !row.archived && !row.hidden)) &&
       (request.currency === undefined || row.currency === request.currency))};
-    case 'categories': return {items: allCategories.filter(row =>
-      row.bookId === request.bookId && active(row) && !row.deleted)};
+    case 'categories': {
+      if (request.bookId === 'default') {
+        return {items: allCategories.filter(row =>
+          (row.bookId === null || row.bookId === '') && (row.status === 0 || row.status === 1) &&
+          !row.archived && !row.deleted)};
+      }
+      return {items: allCategories.filter(row =>
+        row.bookId === request.bookId && active(row) && !row.deleted)};
+    }
     case 'assetGroups': return {items: Array.from(realm.objects('ICAssetGroupModel'), assetGroupRef)};
     case 'savings': {
       const savings = Array.from(realm.objects('ICSavingRecordModel'), savingDetail);
@@ -646,11 +698,19 @@ function query(realm, request) {
       const selector = request.book || request.bookId;
       const candidates = allBooks.filter(active);
       const byId = candidates.filter(row => row.id === selector);
-      const selected = byId.length ? byId : candidates.filter(row => row.title === selector);
-      const bookId = selected.length === 1 ? selected[0].id : null;
+      let selected = byId.length ? byId : candidates.filter(row => row.title === selector);
+      if (!selected.length && typeof selector === 'string' &&
+          (selector.toLowerCase() === 'default' || selector === '默认账本')) {
+        selected = candidates.filter(row => row.isBuiltinDefault || row.id === 'default');
+      }
+      const selectedBook = selected.length === 1 ? selected[0] : null;
+      const categories = !selectedBook ? [] :
+        (selectedBook.isBuiltinDefault || selectedBook.id === 'default')
+          ? allCategories.filter(row => row.bookId === null || row.bookId === '')
+          : allCategories.filter(row => row.bookId === selectedBook.id);
       const matches = realm.objects('ICRecordModel').filtered(
         '(status == 0 OR status == 1) AND (remark == $0 OR remark BEGINSWITH $1)', request.marker, request.marker + '\n');
-      return {books: allBooks, categories: allCategories.filter(row => row.bookId === bookId),
+      return {books: allBooks, categories,
         accounts: allAccounts, tags: allTags, records: matches.slice(0, 2).map(record), matchCount: matches.length};
     }
     case 'recordLookup': {
@@ -1018,7 +1078,14 @@ function query(realm, request) {
         sortRows: Array.from(realm.objects('ICAssetSortModel')).filter(row => row.modelType === 0).map(sortRowRef)};
     }
     case 'records': {
-      let rows = realm.objects('ICRecordModel').filtered('(status == 0 OR status == 1) AND mutipleBookPkey == $0', request.bookId);
+      let rows = realm.objects('ICRecordModel').filtered('status == 0 OR status == 1');
+      if (!request.allBooks) {
+        if (request.bookId === 'default') {
+          rows = rows.filtered('mutipleBookPkey == nil OR mutipleBookPkey == ""');
+        } else {
+          rows = rows.filtered('mutipleBookPkey == $0', request.bookId);
+        }
+      }
       if (request.currency !== undefined) rows = rows.filtered('currency == $0', request.currency);
       if (request.fromEpochMs != null) rows = rows.filtered('timestamp >= $0', request.fromEpochMs);
       if (request.toEpochMs != null) rows = rows.filtered('timestamp < $0', request.toEpochMs);
