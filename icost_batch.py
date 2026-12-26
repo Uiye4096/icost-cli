@@ -25,7 +25,7 @@ from types import SimpleNamespace
 from icost_currencies import CURRENCY_DIGITS
 from icost_reader import IcostError
 from icost_realm import (_apply_tags_edit, _convert_amount, _decimal_or_none,
-                         _marker_prefix, _plan_hash, _record_lock_fields,
+                         _marker_prefix, _plan_hash, _record_lock_fields, _strip_marker_prefix,
                          ensure_simple_record, project_record, tx_update)
 from icost_reconcile import _quantize, account_latest_anchor, is_after_anchor
 from icost_requests import (active_categories, categories_for_book, request_id,
@@ -39,6 +39,7 @@ def now_ms():
 
 KINDS = ('batch-rollback', 'batch-edit')
 MAX_BATCH_SIZE = 50
+MAX_STRIP_MARKER_BATCH_SIZE = 5000
 
 
 def _validate_batch_id(value: str) -> str:
@@ -78,8 +79,33 @@ def _journal_request_ids(batch_id: str, directory: Path | None) -> list[str]:
         conn.close()
 
 
+def _read_ids_file(path_raw: str) -> list[str]:
+    p = Path(path_raw).expanduser()
+    if p.is_symlink():
+        raise IcostError('INVALID_ARGUMENTS', f'--ids-file must not be a symlink: {path_raw}')
+    if not p.is_file():
+        raise IcostError('INVALID_ARGUMENTS', f'--ids-file does not exist or is not a regular file: {path_raw}')
+    try:
+        content = p.read_text(encoding='utf-8')
+    except OSError as error:
+        raise IcostError('INVALID_ARGUMENTS', f'Cannot read --ids-file: {error}') from error
+    tokens: list[str] = []
+    for line in content.splitlines():
+        s = line.strip()
+        if not s or s.startswith('#'):
+            continue
+        for part in s.split(','):
+            tok = part.strip()
+            if tok:
+                tokens.append(tok)
+    if not tokens:
+        raise IcostError('INVALID_ARGUMENTS', '--ids-file contains no record IDs')
+    return tokens
+
+
 def _parse_id_list(options) -> list[str]:
     ids_raw = getattr(options, 'ids', None)
+    ids_file = getattr(options, 'ids_file', None)
     id_items = getattr(options, 'id', None) or []
     out: list[str] = []
     seen = set()
@@ -91,6 +117,11 @@ def _parse_id_list(options) -> list[str]:
             if tok not in seen:
                 seen.add(tok)
                 out.append(tok)
+    if ids_file is not None:
+        for tok in _read_ids_file(ids_file):
+            if tok not in seen:
+                seen.add(tok)
+                out.append(tok)
     for item in id_items:
         tok = str(item).strip()
         if not tok:
@@ -99,6 +130,10 @@ def _parse_id_list(options) -> list[str]:
             seen.add(tok)
             out.append(tok)
     return out
+
+
+def _effective_edit_limit(options) -> int:
+    return MAX_STRIP_MARKER_BATCH_SIZE if bool(getattr(options, 'strip_marker', False)) else MAX_BATCH_SIZE
 
 
 # --------------------------------------------------------------------------- context
@@ -117,9 +152,9 @@ def load_context_with_dir(kind, options, reader, realm_path, directory=None):
     bid = getattr(options, 'batch_id', None)
     id_list = _parse_id_list(options)
     if bid is not None and id_list:
-        raise IcostError('INVALID_ARGUMENTS', '--batch-id and --ids/--id are mutually exclusive')
+        raise IcostError('INVALID_ARGUMENTS', '--batch-id and --ids/--ids-file/--id are mutually exclusive')
     if bid is None and not id_list:
-        raise IcostError('INVALID_ARGUMENTS', 'batch edit requires --batch-id or --ids/--id')
+        raise IcostError('INVALID_ARGUMENTS', 'batch edit requires --batch-id or --ids/--ids-file/--id')
     if bid is not None:
         bid = _validate_batch_id(bid)
         req_ids = _journal_request_ids(bid, directory)
@@ -127,8 +162,9 @@ def load_context_with_dir(kind, options, reader, realm_path, directory=None):
         if req_ids:
             req['batchRequestIds'] = req_ids
         return capture(req, reader, realm_path)
-    if len(id_list) > MAX_BATCH_SIZE:
-        raise IcostError('BATCH_TOO_LARGE', f'Batch edit is limited to {MAX_BATCH_SIZE} records (got {len(id_list)})')
+    limit = _effective_edit_limit(options)
+    if len(id_list) > limit:
+        raise IcostError('BATCH_TOO_LARGE', f'Batch edit is limited to {limit} records (got {len(id_list)})')
     return capture({'action': 'writeContext', 'recordIds': id_list}, reader, realm_path)
 
 
@@ -139,22 +175,23 @@ def load_context(kind, options, reader, realm_path):
 # --------------------------------------------------------------------------- helpers
 
 def _resolve_batch_targets(options, ctx, *, action: str) -> tuple[str, list[dict]]:
+    limit = _effective_edit_limit(options) if action == 'edit' else MAX_BATCH_SIZE
     bid = getattr(options, 'batch_id', None)
     if bid is not None:
         bid = _validate_batch_id(bid)
         records = [r for r in (ctx.get('batchRecords') or []) if r.get('status') in (0, 1)]
         if not records:
             raise IcostError('BATCH_NOT_FOUND', f'No active records found for batch ID {bid!r}')
-        if len(records) > MAX_BATCH_SIZE:
+        if len(records) > limit:
             raise IcostError('BATCH_TOO_LARGE',
-                             f'Batch {bid!r} has {len(records)} active records (max {MAX_BATCH_SIZE})')
+                             f'Batch {bid!r} has {len(records)} active records (max {limit})')
         source_label = f'batch:{bid}'
     else:
         id_list = _parse_id_list(options)
         if not id_list:
-            raise IcostError('INVALID_ARGUMENTS', 'Provide --batch-id or --ids/--id')
-        if len(id_list) > MAX_BATCH_SIZE:
-            raise IcostError('BATCH_TOO_LARGE', f'Batch is limited to {MAX_BATCH_SIZE} records (got {len(id_list)})')
+            raise IcostError('INVALID_ARGUMENTS', 'Provide --batch-id or --ids/--ids-file/--id')
+        if len(id_list) > limit:
+            raise IcostError('BATCH_TOO_LARGE', f'Batch is limited to {limit} records (got {len(id_list)})')
         rec_map = ctx.get('recordMap') or {}
         records = []
         for rid in id_list:
@@ -291,17 +328,21 @@ def _convert_amount_decimal(rec: dict, acct_currency: str, currency_rates: dict 
 
 # --------------------------------------------------------------------------- batch edit
 
-def _append_note_text(existing_remark: str | None, append_text: str) -> str:
+def _append_note_text(existing_remark: str | None, append_text: str, *, strip_marker: bool = False) -> str:
     raw = existing_remark or ''
-    marker = _marker_prefix(raw)
-    if marker:
-        body = raw[len(marker):]
-        if body.startswith('\n'):
-            body = body[1:]
-        new_body = f'{body}\n{append_text}' if body else append_text
-        out = f'{marker}\n{new_body}'
+    if strip_marker:
+        body = _strip_marker_prefix(raw)
+        out = f'{body}\n{append_text}' if body else append_text
     else:
-        out = f'{raw}\n{append_text}' if raw else append_text
+        marker = _marker_prefix(raw)
+        if marker:
+            body = raw[len(marker):]
+            if body.startswith('\n'):
+                body = body[1:]
+            new_body = f'{body}\n{append_text}' if body else append_text
+            out = f'{marker}\n{new_body}'
+        else:
+            out = f'{raw}\n{append_text}' if raw else append_text
     if len(out) > 2000:
         raise IcostError('INVALID_NOTE', 'Resulting remark would exceed 2000 characters')
     return out
@@ -312,6 +353,7 @@ def plan_edit(options, ctx):
 
     cat_sel = getattr(options, 'category', None)
     append_note = getattr(options, 'append_note', None)
+    strip_marker = bool(getattr(options, 'strip_marker', False))
     raw_tags = getattr(options, 'tags', None)
     add_tag = getattr(options, 'add_tag', None)
     remove_tag = getattr(options, 'remove_tag', None)
@@ -322,10 +364,10 @@ def plan_edit(options, ctx):
     budget = bool(getattr(options, 'budget', False))
 
     has_tag_opt = any([raw_tags is not None, bool(add_tag), bool(remove_tag), clear_tags])
-    if not any([cat_sel is not None, append_note is not None, has_tag_opt,
+    if not any([cat_sel is not None, append_note is not None, strip_marker, has_tag_opt,
                 no_count, count, no_budget, budget]):
         raise IcostError('INVALID_ARGUMENTS',
-                         'batch edit requires at least one mutation (--category, --append-note, tags, or marks)')
+                         'batch edit requires at least one mutation (--category, --append-note, --strip-marker, tags, or marks)')
     if no_count and count:
         raise IcostError('INVALID_ARGUMENTS', '--no-count and --count are mutually exclusive')
     if no_budget and budget:
@@ -377,7 +419,12 @@ def plan_edit(options, ctx):
                 after_rec['categoryIconName'] = target_cat.get('iconName')
 
         if append_note is not None:
-            new_remark = _append_note_text(rec.get('remark'), append_note)
+            new_remark = _append_note_text(rec.get('remark'), append_note, strip_marker=strip_marker)
+            if new_remark != (rec.get('remark') or ''):
+                sets['remark'] = new_remark
+                after_rec['remark'] = new_remark
+        elif strip_marker:
+            new_remark = _strip_marker_prefix(rec.get('remark'))
             if new_remark != (rec.get('remark') or ''):
                 sets['remark'] = new_remark
                 after_rec['remark'] = new_remark
@@ -426,6 +473,8 @@ def plan_edit(options, ctx):
     if not ops:
         raise IcostError('NO_CHANGE', 'Nothing would change: all matched records already satisfy the requested values')
 
+    if strip_marker:
+        warnings.append('Leading icost-cli request markers are stripped from affected remarks (--strip-marker); idempotency anchors will be removed')
     warnings.append(f'Batch edit updates {len(ops)} simple record(s) atomically in one Realm tx')
     before = {'source': source_label, 'targetCount': len(records), 'records': before_items}
     after = {

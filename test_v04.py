@@ -1144,6 +1144,37 @@ class V04Tests(unittest.TestCase):
         self.assertEqual((code, res['status']), (0, 'confirmed'), res)
         self.assertEqual(self.fixture.records['DEF-EMPTY']['bookId'], DAILY_BOOK)
 
+    def test_record_edit_strip_marker_flag_and_backward_compat(self):
+        # Default without --strip-marker preserves existing icost-cli marker
+        self.fixture.records['REC1']['remark'] = 'icost-cli:wx_abc_001\n午饭 麦当劳'
+        code, res = self.run_cli(['record', 'edit', 'REC1', '--note', '午饭 麦当劳'])
+        self.assertEqual((code, res['code']), (1, 'NO_CHANGE'))
+
+        # Explicit --strip-marker alone removes only leading icost-cli line
+        code, dry = self.run_cli(['record', 'edit', 'REC1', '--strip-marker'])
+        self.assertEqual((code, dry['status']), (0, 'dry-run'), dry)
+        self.assertEqual(dry['data']['after']['remark'], '午饭 麦当劳')
+        self.assertTrue(any('stripped' in w for w in dry['data']['warnings']))
+        code, conf = self.confirm(['record', 'edit', 'REC1', '--strip-marker'])
+        self.assertEqual((code, conf['status']), (0, 'confirmed'), conf)
+        self.assertEqual(self.fixture.records['REC1']['remark'], '午饭 麦当劳')
+
+        # Repeating --strip-marker on marker-less remark is NO_CHANGE
+        code, err = self.run_cli(['record', 'edit', 'REC1', '--strip-marker'])
+        self.assertEqual((code, err['code']), (1, 'NO_CHANGE'))
+
+        # Combining --strip-marker with --note replaces text without prepending marker
+        self.fixture.records['REC1']['remark'] = 'icost-cli:wx_abc_002\n旧正文'
+        code, conf = self.confirm(['record', 'edit', 'REC1', '--strip-marker', '--note', '新正文'])
+        self.assertEqual((code, conf['status']), (0, 'confirmed'), conf)
+        self.assertEqual(self.fixture.records['REC1']['remark'], '新正文')
+
+        # Single-line marker-only remark strips cleanly to empty string
+        self.fixture.records['REC1']['remark'] = 'icost-cli:only_key_123'
+        code, conf = self.confirm(['record', 'edit', 'REC1', '--strip-marker'])
+        self.assertEqual((code, conf['status']), (0, 'confirmed'), conf)
+        self.assertEqual(self.fixture.records['REC1']['remark'], '')
+
 
 if __name__ == '__main__':
     unittest.main()

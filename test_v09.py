@@ -833,6 +833,68 @@ class V09Tests(unittest.TestCase):
         for rid in ('D-NULL', 'D-EMPTY'):
             self.assertEqual(next(r for r in self.fixture.records if r['id'] == rid)['categoryId'], 'def-sub')
 
+    def test_batch_edit_ids_file_and_strip_marker_large_single_tx(self):
+        # Create 65 marker-bearing records (> legacy MAX_BATCH_SIZE=50) + 1 plain record without marker
+        ids = []
+        for i in range(65):
+            rid = f'SM-{i:03d}'
+            ids.append(rid)
+            self.fixture.records.append(
+                _rec(rid, bookId=BOOK_DAILY, categoryId=CAT_FOOD, accountId=ACCT_TEST,
+                     remark=f'icost-cli:wx26_test_{i:03d}\n可读备注 {i}')
+            )
+        self.fixture.records.append(
+            _rec('SM-PLAIN', bookId=BOOK_DAILY, categoryId=CAT_FOOD, accountId=ACCT_TEST,
+                 remark='无前缀记录')
+        )
+        ids_file = self.root / 'ids.txt'
+        ids_file.write_text('# comment line\n' + '\n'.join(ids + ['SM-PLAIN']) + '\n', encoding='utf-8')
+
+        # Without --strip-marker, >50 records still hits BATCH_TOO_LARGE
+        code, err = self.cli(['batch', 'edit', '--ids-file', str(ids_file), '--no-count'])
+        self.assertEqual((code, err['code']), (1, 'BATCH_TOO_LARGE'))
+
+        # Symlink --ids-file is rejected
+        sym = self.root / 'ids_sym.txt'
+        sym.symlink_to(ids_file)
+        code, err = self.cli(['batch', 'edit', '--ids-file', str(sym), '--strip-marker'])
+        self.assertEqual((code, err['code']), (1, 'INVALID_ARGUMENTS'))
+
+        # With --strip-marker, all 65 marker records update atomically in one tx; plain record skipped
+        code, dry = self.cli(['batch', 'edit', '--ids-file', str(ids_file), '--strip-marker'])
+        self.assertEqual((code, dry['status']), (0, 'dry-run'), dry)
+        self.assertEqual(dry['data']['after']['modifiedCount'], 65)
+        self.assertEqual(dry['data']['after']['skippedUnchangedCount'], 1)
+        self.assertEqual(dry['data']['after']['skippedUnchangedIds'], ['SM-PLAIN'])
+        _, conf = self.confirm(['batch', 'edit', '--ids-file', str(ids_file), '--strip-marker'])
+        self.assertEqual(conf['data']['after']['modifiedCount'], 65)
+        rec_map = {r['id']: r for r in self.fixture.records}
+        self.assertEqual(rec_map['SM-000']['remark'], '可读备注 0')
+        self.assertEqual(rec_map['SM-064']['remark'], '可读备注 64')
+        self.assertEqual(rec_map['SM-PLAIN']['remark'], '无前缀记录')
+
+        # type=4 native reimbursement UUID remark is strictly refused
+        self.fixture.records.append(
+            _rec('SM-T4', type=4, bookId=BOOK_DAILY, categoryId=None, accountId=ACCT_TEST,
+                 remark='98F52060-0AED-4238-B638-DC91A670D196')
+        )
+        t4_file = self.root / 't4.txt'
+        t4_file.write_text('SM-T4\n', encoding='utf-8')
+        code, err = self.cli(['batch', 'edit', '--ids-file', str(t4_file), '--strip-marker'])
+        self.assertEqual((code, err['code']), (1, 'BATCH_UNSUPPORTED_RECORD'))
+
+        # Combining --strip-marker + --append-note strips marker and appends cleanly
+        self.fixture.records.append(
+            _rec('SM-APP', bookId=BOOK_DAILY, categoryId=CAT_FOOD, accountId=ACCT_TEST,
+                 remark='icost-cli:app_01\n原正文')
+        )
+        app_file = self.root / 'app.txt'
+        app_file.write_text('SM-APP\n', encoding='utf-8')
+        _, app_conf = self.confirm(['batch', 'edit', '--ids-file', str(app_file),
+                                    '--strip-marker', '--append-note', '补充'])
+        self.assertEqual(app_conf['data']['after']['modifiedCount'], 1)
+        self.assertEqual(next(r for r in self.fixture.records if r['id'] == 'SM-APP')['remark'], '原正文\n补充')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -738,6 +738,27 @@ class V08Tests(unittest.TestCase):
         self.assertIn('transferManagement', wp)
         self.assertIn('v08Capabilities', wp['directRealmWrites'])
 
+    def test_transfer_edit_strip_marker(self):
+        self.fx.records = [
+            _rec('XFER-M', type=3, amount='100', categoryId=None, categoryIconTitle='转账', categoryIconName='转账',
+                 accountId=None, fromAccountId=ACCT_TEST, toAccountId=ACCT_DEST,
+                 remark='icost-cli:req-xfer-99\n跨卡转账\n第二行', timestamp=1796090400000.0),
+        ]
+        # Default without --strip-marker preserves marker
+        code, err = self.cli(['transfer', 'edit', 'XFER-M', '--note', '跨卡转账\n第二行'])
+        self.assertEqual((code, err['code']), (1, 'NO_CHANGE'))
+
+        # Explicit --strip-marker removes only first line
+        _, dry = self.cli(['transfer', 'edit', 'XFER-M', '--strip-marker'])
+        self.assertEqual(dry['data']['after']['remark'], '跨卡转账\n第二行')
+        self.assertTrue(any('stripped' in w for w in dry['data']['warnings']))
+        self.confirm(['transfer', 'edit', 'XFER-M', '--strip-marker'])
+        self.assertEqual(self.fx.records[0]['remark'], '跨卡转账\n第二行')
+
+        # Repeating --strip-marker returns NO_CHANGE
+        code, err = self.cli(['transfer', 'edit', 'XFER-M', '--strip-marker'])
+        self.assertEqual((code, err['code']), (1, 'NO_CHANGE'))
+
 
 if __name__ == '__main__':
     unittest.main()

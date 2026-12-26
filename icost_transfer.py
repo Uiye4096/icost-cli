@@ -20,7 +20,7 @@ import re
 from icost_currencies import CURRENCY_DIGITS
 from icost_reader import IcostError
 from icost_realm import (_decimal_or_none, _local_time, _marker_prefix, _parse_date,
-                         _parse_time, _plan_hash, _record_lock_fields,
+                         _parse_time, _plan_hash, _record_lock_fields, _strip_marker_prefix,
                          fixed_amount, tx_update)
 from icost_reconcile import _quantize, account_latest_anchor, is_after_anchor
 from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, active_books,
@@ -168,11 +168,13 @@ def plan_edit(options, ctx):
     accounts_by_id = {a['id']: a for a in ctx.get('accounts', [])}
     old_from, old_to = ensure_simple_transfer(rec, accounts_by_id, ctx.get('savings') or [], 'edit')
 
+    strip_marker = bool(getattr(options, 'strip_marker', False))
     if not any([
         getattr(options, 'amount', None) is not None,
         getattr(options, 'from_account', None) is not None,
         getattr(options, 'to_account', None) is not None,
         getattr(options, 'note', None) is not None,
+        strip_marker,
         getattr(options, 'date', None) is not None,
         getattr(options, 'time', None) is not None,
         getattr(options, 'book', None) is not None,
@@ -224,7 +226,16 @@ def plan_edit(options, ctx):
                 raise IcostError('ACCOUNT_BOOK_MISMATCH', 'Account book scope does not include the target book')
 
     remark = rec.get('remark') or ''
-    if getattr(options, 'note', None) is not None:
+    marker_stripped = False
+    if strip_marker:
+        if getattr(options, 'note', None) is not None:
+            marker_stripped = (_strip_marker_prefix(remark) != remark)
+            remark = options.note
+        else:
+            stripped = _strip_marker_prefix(remark)
+            marker_stripped = (stripped != remark)
+            remark = stripped
+    elif getattr(options, 'note', None) is not None:
         marker = _marker_prefix(rec.get('remark'))
         remark = (marker + '\n' + options.note) if marker and options.note else (marker if marker else options.note)
 
@@ -323,6 +334,8 @@ def plan_edit(options, ctx):
         })
 
     warnings = ['Transfer edit updates ICRecordModel and affected post-anchor account rawPrices atomically in one tx']
+    if marker_stripped:
+        warnings.append('The leading icost-cli request marker is stripped from the remark (--strip-marker); idempotency anchor will be removed')
     if pre_anchor_untouched:
         warnings.append('Transfer timestamp stays on or before latest type=2 anchor for ' + ', '.join(sorted(pre_anchor_untouched)) + '; rawPrice unchanged')
 

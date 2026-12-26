@@ -178,6 +178,7 @@ TX_FIELD_TYPES = {
 REMARK_SYMBOLS = {'CNY': '¥', 'USD': '$', 'HKD': 'HK$'}
 
 MARKER_RE = re.compile(r'^(icost-cli:[A-Za-z0-9_-]{1,64})(?:\n|$)')
+STRIP_MARKER_RE = re.compile(r'^icost-cli:[^\n\r]+(?:\r?\n|$)')
 
 # Fields that mark a record as linked / complex rather than a plain type 0/1 record.
 # Note: claimId on standalone cancelled_like type=0 (claimStatusType=0) expenses is
@@ -358,6 +359,13 @@ def _marker_prefix(remark):
         return None
     match = MARKER_RE.match(remark)
     return match.group(1) if match else None
+
+
+def _strip_marker_prefix(remark):
+    if not remark:
+        return ''
+    match = STRIP_MARKER_RE.match(remark)
+    return remark[match.end():] if match else remark
 
 
 def _local_time(timestamp_ms):
@@ -1531,7 +1539,9 @@ def _plan_record_edit(options, ctx):
         raise IcostError('RECORD_NOT_ACTIVE', 'Only active records (status 0/1) can be edited; this record is deleted or unknown')
     ensure_simple_record(rec, 'edit', claim_group=ctx.get('claimGroup'))
 
+    strip_marker = bool(getattr(options, 'strip_marker', False))
     if not any([options.amount is not None, options.category is not None, options.note is not None,
+                strip_marker,
                 options.date is not None, options.time is not None, options.book is not None,
                 options.account is not None, options.clear_account, options.currency is not None,
                 getattr(options, 'rate', None) is not None,
@@ -1644,7 +1654,16 @@ def _plan_record_edit(options, ctx):
         amount = _validate_existing_amount(amount, currency)
 
     remark = rec.get('remark') or ''
-    if options.note is not None:
+    marker_stripped = False
+    if strip_marker:
+        if options.note is not None:
+            marker_stripped = bool(STRIP_MARKER_RE.match(remark))
+            remark = options.note
+        else:
+            stripped = _strip_marker_prefix(remark)
+            marker_stripped = (stripped != remark)
+            remark = stripped
+    elif options.note is not None:
         marker = _marker_prefix(rec.get('remark'))
         remark = (marker + '\n' + options.note) if marker and options.note else (marker if marker else options.note)
 
@@ -1811,7 +1830,9 @@ def _edit_warnings(options, rec, after, exchange=None, impact=None, account_curr
         warnings.append('Projected account balance is unavailable for at least one account (unreadable rawPrice or conversion); iCost still recalculates on next launch')
     if options.book is not None and not same_book_id(after.get('bookId'), rec.get('bookId')):
         warnings.append('Moving the record to another book changes book statistics')
-    if _marker_prefix(rec.get('remark')):
+    if bool(getattr(options, 'strip_marker', False)) and _strip_marker_prefix(rec.get('remark')) != (rec.get('remark') or ''):
+        warnings.append('The leading icost-cli request marker is stripped from the remark (--strip-marker); idempotency anchor will be removed')
+    elif _marker_prefix(rec.get('remark')):
         warnings.append('The existing icost-cli request marker is preserved at the start of the remark')
     if (rec.get('financialContext') or {}).get('claimId') not in (None, ''):
         warnings.append('Record retains historical claimId (claimStatusType=0); claim metadata is preserved unchanged')

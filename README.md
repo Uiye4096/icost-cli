@@ -1,6 +1,6 @@
-# icost-cli v1.0.3
+# icost-cli v1.0.4
 
-本机记账 CLI：完整覆盖 iCost 4.7.0 全部 25 张 Realm 业务/系统表（见 [25 表覆盖矩阵](docs/V10_COMPLETE_COVERAGE.md)）。当前为 **v1.0.3**：在 `v1.0.2` 内置默认账本与 `--all-books` 完整支持的基础上，安全放开 `record edit` / `record delete` 对独立 `cancelled_like`（`type=0, claimStatusType=0`）`claimId` 残留及合法 `fromAccountId` 支出记录的支持（保留 `claimId` 元数据，换/清账户时同步 `fromAccountID`）；版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+本机记账 CLI：完整覆盖 iCost 4.7.0 全部 25 张 Realm 业务/系统表（见 [25 表覆盖矩阵](docs/V10_COMPLETE_COVERAGE.md)）。当前为 **v1.0.4**：在 `v1.0.3` 基础上，为 `record edit` / `transfer edit` / `batch edit` 新增显式 `--strip-marker` 开关（默认仍保留 `icost-cli:` 幂等前缀，向后兼容），并为 `batch edit` 新增 `--ids-file` 与 `--strip-marker` 下的 `5000` 条单事务上限（大幅减少大批量清洗时的全量备份开销）；版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## Requirements / 前提条件
 
@@ -73,15 +73,15 @@ ICOST_CLONE_REALM=/path/to/clone/Data/Library/'Application Support'/default.real
 **方式 A：一键下载 GitHub Release 预编译二进制（推荐）**
 
 ```sh
-./scripts/install-writer.sh          # 下载 v1.0.3 Release 资产到 bin/icost-realm-writer 并 chmod +x
+./scripts/install-writer.sh          # 下载 v1.0.4 Release 资产到 bin/icost-realm-writer 并 chmod +x
 # 或手动下载：
 curl -fL -o bin/icost-realm-writer \
-  https://github.com/Uiye4096/icost-cli/releases/download/v1.0.3/icost-realm-writer-macos-arm64
+  https://github.com/Uiye4096/icost-cli/releases/download/v1.0.4/icost-realm-writer-macos-arm64
 chmod +x bin/icost-realm-writer
 ./bin/icost doctor --json            # 确认 doctor 正常（可读性与写策略）；写命令 dry-run 会报告 writer 可用性
 ```
 
-`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.3`）、`--dest <path>`（默认 `bin/icost-realm-writer`）与 `--sha256 <hex>`（可选校验下载文件）。若对应 Release 尚未上传该附件，脚本会失败并提示改用方式 B。
+`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.4`）、`--dest <path>`（默认 `bin/icost-realm-writer`）与 `--sha256 <hex>`（可选校验下载文件）。若对应 Release 尚未上传该附件，脚本会失败并提示改用方式 B。
 
 **方式 B：从源码本地编译**
 

@@ -283,6 +283,8 @@ def parser():
     edit.add_argument('record_id', help='Stable record ID (pKey)')
     for name in ('amount', 'category', 'note', 'date', 'time', 'book', 'account', 'currency'):
         edit.add_argument('--' + name)
+    edit.add_argument('--strip-marker', action='store_true',
+                      help='Explicitly strip leading icost-cli:<id> line from remark (default preserves marker)')
     edit.add_argument('--rate', help='Cross-currency rate: 1 record-currency unit = RATE account-currency units '
                                     '(or CNY when no account is bound); default reads the iCost CNY currency table')
     edit.add_argument('--clear-account', action='store_true')
@@ -652,6 +654,8 @@ def parser():
     xe.add_argument('--from-account', help='New source account')
     xe.add_argument('--to-account', help='New destination account')
     xe.add_argument('--note', help='New remark text')
+    xe.add_argument('--strip-marker', action='store_true',
+                    help='Explicitly strip leading icost-cli:<id> line from remark (default preserves marker)')
     xe.add_argument('--date', help='YYYY-MM-DD (Asia/Shanghai)')
     xe.add_argument('--time', help='HH:mm (Asia/Shanghai)')
     xe.add_argument('--book', help='Assign book name or ID')
@@ -773,9 +777,12 @@ def parser():
     bat_ed = bat_a.add_parser('edit', help='Batch edit category, remark, tags or marks in one tx; defaults to dry-run')
     bat_ed.add_argument('--batch-id', help='Select active simple records by batch ID')
     bat_ed.add_argument('--ids', help='Comma-separated record IDs (pKeys)')
+    bat_ed.add_argument('--ids-file', help='Path to file with record IDs (one per line or comma-separated; # comments ignored)')
     bat_ed.add_argument('--id', action='append', help='Single record ID (repeatable)')
     bat_ed.add_argument('--category', help='New category name or ID (requires homogeneous book and record type)')
-    bat_ed.add_argument('--append-note', help='Append text to remark (preserves icost-cli marker)')
+    bat_ed.add_argument('--append-note', help='Append text to remark (preserves icost-cli marker unless --strip-marker)')
+    bat_ed.add_argument('--strip-marker', action='store_true',
+                        help='Explicitly strip leading icost-cli:<id> line from remark; raises edit batch cap to 5000')
     bat_ed.add_argument('--tags', help='Replace all tags: comma-separated names or IDs')
     bat_ed.add_argument('--add-tag', action='append', help='Add tag (repeatable)')
     bat_ed.add_argument('--remove-tag', action='append', help='Remove tag (repeatable)')

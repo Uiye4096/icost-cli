@@ -57,7 +57,7 @@ python3 ~/.codex/skills/icost-finance/scripts/finance_helper.py suggest \
 
 只处理用户明确要求的单笔操作；先读 `docs/V04_REALM_WRITES.md` 与 `doctor.writePolicy.directRealmWrites`。官方 URL 仅新增记录和 CSV；以下改删/账户操作走直接 Realm 写入，不打开 URL。
 
-1. `icost record edit <记录ID> [--amount|--category|--note|--date|--time|--book|--account|--clear-account|--currency|--rate ...] --dry-run --json`
+1. `icost record edit <记录ID> [--amount|--category|--note|--strip-marker|--date|--time|--book|--account|--clear-account|--currency|--rate ...] --dry-run --json`
    - 支持普通 type 0/1 记录，以及独立的 `cancelled_like`（`type=0, claimStatusType=0`, 无其他活跃成员）`claimId` 支出与合法 `fromAccountId` 支出（`toAccountId` 为空且 `fromAccountId == accountId` 或 `accountId` 为空；改账户/解绑时同步 `fromAccountID` 并保持 `claimId` 元数据不变）；转账、余额锚点、活跃/部分/已结清报销（`type=4` 或 `claimStatusType != 0`）、退款、分期、手续费/优惠、自动记账等会返回 `*_UNSUPPORTED_RECORD`，说明需在 iCost App 改。
    - 备注保留 `icost-cli:` 标记。改币种时 `rates` 重写为 `{"CNY":{<币种>:rate}}`（非 CNY 账户再加 `{账户币种:{<币种>:rate}}`，CNY 为 `{"CNY":{"CNY":1}}`）。记录可留在原账户上改用异币种；`--rate NUM` 表示 1 记录币种 = NUM 账户币种（无账户为 CNY），不传则用 iCost CNY 汇率表（过旧会警告）。单独 `--rate` 可改既有跨币种记录汇率。同币传 `--rate` 报 `RATE_NOT_APPLICABLE`，非法/<=0/NaN 汇率报 `INVALID_RATE`，缺率报 `UNSUPPORTED_CURRENCY`。改账户/账本会影响余额与统计；dry-run 的 `exchangeRate`/`accountImpact` 给出汇率来源与预测余额（ROUND_HALF_EVEN），但写入不改账户，iCost 打开/同步后重算。
    - `--account` 显式换账户仍要求目标账户币种与编辑后币种一致；`--clear-account` 解除绑定。真实记录改汇率前先向用户确认汇率数值与依据（如 `1 USD = 7.05 CNY`），不要自行替用户决定汇率。

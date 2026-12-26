@@ -6,6 +6,20 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.0.4] - 2026-12-27
+
+### Added
+
+- **显式 `--strip-marker` 开关与 `batch edit --ids-file` 大批量单事务支持**：
+  - `record edit`、`transfer edit` 与 `batch edit` 新增显式 `--strip-marker` 选项：仅当传入该开关时剥离 `remark` 首行匹配 `^icost-cli:[^\n\r]+(?:\r?\n|$)` 的机器幂等前缀，完整保留其后人类可读内容；组合 `--note` / `--append-note` 时不再自动补回前缀；未传 `--strip-marker` 时 100% 维持默认保留前缀行为（向后兼容）。
+  - `batch edit` 新增 `--ids-file <path>`（支持逐行/逗号分隔及 `#` 注释，拒绝符号链接）；开启 `--strip-marker` 时单事务编辑上限提升至 `5000`（与 `realm-reader.cjs` 的 `recordIds` 上限对齐），可将千级记录剥离压缩为单次事务与单份备份；无 `--strip-marker` 的常规批量操作仍维持 `50` 条上限；`type=4` 原生报销 UUID 备注仍受 `ensure_simple_record` 严格拦截拒绝。
+  - `scripts/install-writer.sh` 默认 tag 升至 `v1.0.4`；`README.md`、`docs/CLI_CONTRACT.md`、`skills/icost-finance/` 同步更新；`native/realm_writer.cpp` 无需改动。
+
+### Verification
+
+- **离线测试**：在 `test_v04.py`、`test_v08.py`、`test_v09.py` 补充 `--strip-marker`（默认保留兼容、显式剥离、幂等 `NO_CHANGE`、与 `--note`/`--append-note` 组合、单行纯前缀剥离）与 `--ids-file`（65 条单事务、`>50` 未开开关仍拦截、符号链接拒绝、`type=4` 拒绝）单元测试；`npm run check` 与 `npm test` 全绿。
+- **隔离克隆集成验证**：在 `test_v09_clone_integration.py` 端到端验证 `batch edit --ids-file --strip-marker` 单事务剥离与无前缀跳过、`readbackVerified: true` 及 `reconcile` 零差额。
+
 ## [1.0.3] - 2026-12-27
 
 ### Changed

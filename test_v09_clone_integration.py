@@ -466,6 +466,24 @@ Realm.shutdown();
         self.assertEqual((code, err['code']), (1, 'PLAN_HASH_REQUIRED'))
         self.assertEqual(sha256(self.realm), before_neg)
 
+        # 9. v1.0.4: --strip-marker via batch edit --ids-file (with plain skip) and record edit
+        sm_ids = [plain_pair[0]['pKey'], plain_pair[1]['pKey']]
+        self._writer_tx([
+            f'update ICRecordModel {sm_ids[0]}',
+            f'set string remark {b64("icost-cli:v104_clone_01" + chr(10) + "克隆正文一")}',
+            f'update ICRecordModel {sm_ids[1]}',
+            f'set string remark {b64("无前缀保持不变")}',
+        ])
+        ids_file = self.root / 'sm_ids.txt'
+        ids_file.write_text('\n'.join(sm_ids) + '\n', encoding='utf-8')
+        _, sm_res = self.confirm(['batch', 'edit', '--ids-file', str(ids_file), '--strip-marker'], 'strip-marker-batch')
+        self.assertEqual(sm_res['data']['after']['modifiedCount'], 1)
+        self.assertEqual(sm_res['data']['after']['skippedUnchangedCount'], 1)
+        by_pk = {r['pKey']: r for r in self.dump()['class_ICRecordModel']}
+        self.assertEqual(by_pk[sm_ids[0]]['remark'], '克隆正文一')
+        self.assertEqual(by_pk[sm_ids[1]]['remark'], '无前缀保持不变')
+        self.assertReconciled('after strip-marker')
+
 
 if __name__ == '__main__':
     unittest.main()
