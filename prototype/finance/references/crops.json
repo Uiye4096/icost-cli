@@ -1,0 +1,23 @@
+{
+  "grid": {
+    "file": "grid-context.png",
+    "x": 409,
+    "y": 320,
+    "width": 630,
+    "height": 360
+  },
+  "hatched": {
+    "file": "hatched-context.png",
+    "x": 409,
+    "y": 320.1015625,
+    "width": 630,
+    "height": 360
+  },
+  "gradient": {
+    "file": "gradient-context.png",
+    "x": 409,
+    "y": 320.1015625,
+    "width": 630,
+    "height": 360
+  }
+}

@@ -1,0 +1,582 @@
+"""Offline tests. All URL dispatches and Realm reads are replaced by fixtures."""
+import copy
+from contextlib import closing, redirect_stdout
+from decimal import Decimal
+import io
+import json
+from pathlib import Path
+import plistlib
+import subprocess
+import tempfile
+import sqlite3
+import sys
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+import icost
+import icost_reader
+
+REAL_OPEN_URL = icost.open_url
+
+
+def setUpModule():
+    global opener_block
+    opener_block = patch('icost.open_url', side_effect=AssertionError('Tests must never dispatch a real URL'))
+    opener_block.start()
+
+
+def tearDownModule():
+    opener_block.stop()
+
+
+def options(**changes):
+    values = dict(book=icost.TEST_NAME, category='应用软件', amount='0.01', currency='CNY',
+                  request_id='offline_001', note='', confirm=True)
+    values.update(changes)
+    return SimpleNamespace(**values)
+
+
+class FixtureReader:
+    def __init__(self):
+        self.books = [dict(id=icost.TEST_ID, title=icost.TEST_NAME, status=0, archived=False)]
+        self.categories = [dict(id='category-1', title='应用软件', bookId=icost.TEST_ID,
+                                status=0, type=0, deleted=False, archived=False)]
+        self.accounts = []
+        self.records = []
+        self.calls = []
+        self.changed = False
+
+    def context(self, remark):
+        rows = [copy.deepcopy(row) for row in self.records if row['status'] in (0, 1) and
+                (row['remark'] == remark or row['remark'].startswith(remark + '\n'))]
+        return dict(books=copy.deepcopy(self.books), categories=copy.deepcopy(self.categories),
+                    records=rows[:2], matchCount=len(rows), accounts=copy.deepcopy(self.accounts))
+
+    def __call__(self, query):
+        self.calls.append(copy.deepcopy(query))
+        action = query['action']
+        if action == 'context': data = self.context(query['marker'])
+        elif action == 'books': data = {'items': copy.deepcopy(self.books)}
+        elif action == 'categories': data = {'items': copy.deepcopy(self.categories)}
+        elif action == 'accounts':
+            data = {'items': [copy.deepcopy(row) for row in self.accounts
+                             if (query.get('includeInactive') or (row['status'] == 1 and not row['hidden'] and not row['archived']))
+                             and (query.get('currency') is None or row['currency'] == query['currency'])]}
+        elif action == 'catalog': data = self.context('no-marker-match')
+        elif action == 'records':
+            rows = [copy.deepcopy(row) for row in self.records if row['bookId'] == query['bookId'] and row['status'] in (0, 1)]
+            rows = [row for row in rows if (query.get('fromEpochMs') is None or row['timestamp'] >= query['fromEpochMs']) and
+                    (query.get('toEpochMs') is None or row['timestamp'] < query['toEpochMs'])]
+            rows = [row for row in rows if query.get('currency') is None or row['currency'] == query['currency']]
+            rows.sort(key=lambda row: (-row['timestamp'], row['id']))
+            offset, limit = query['offset'], query['limit']
+            data = {'items': rows[offset:offset + limit], 'total': len(rows), 'limit': limit, 'offset': offset}
+        elif action == 'doctor': data = {'realmReadable': True}
+        else: raise AssertionError('Unexpected reader action')
+        return {'data': data, 'meta': {'sourceChangedAfterCapture': self.changed, 'cloudFreshness': 'unknown',
+                'appVersion': '4.7.0', 'schemaVersion': 25101000101,
+                'recordTimestampUnit': 'unix-milliseconds', 'modifyTimestampUnit': 'unix-milliseconds'}}
+
+    def saved_row(self, opts=None, **changes):
+        opts = opts or options()
+        intent, _ = icost.prepare(opts, self.context(icost.marker(opts)))
+        row = dict(id='offline-record-1', bookId=intent['bookId'], categoryId=intent['categoryId'],
+                   remark=intent['remark'], amount=intent['amount'], currency=intent['currency'],
+                   accountId=intent['accountId'], noCount=intent['noCount'], noBudget=intent['noBudget'],
+                   type={'expense': 0, 'income': 1, 'transfer': 3}[intent['action']], status=0, timestamp=0,
+                   fromAccountId=intent.get('fromAccountId'), toAccountId=intent.get('toAccountId'),
+                   financialContext={'transferType': 0})
+        if intent.get('date'):
+            hour, minute = map(int, intent.get('time', '00:00').split(':'))
+            row['timestamp'] = (icost.date_epoch(intent['date']) + hour * 3600 + minute * 60) * 1000
+        row.update(changes)
+        return row
+
+
+class WriteTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temp.name) / 'state'
+        self.reader = FixtureReader()
+        self.urls = []
+
+    def tearDown(self): self.temp.cleanup()
+
+    def submit(self, opts=None, opener=None):
+        return icost.submit(opts or options(), self.reader, opener or self.urls.append, self.directory)
+
+    def test_complete_readback_confirms_and_repeat_never_opens(self):
+        def save(url):
+            self.urls.append(url)
+            self.reader.records.append(self.reader.saved_row())
+        first = self.submit(opener=save)
+        self.assertEqual(first['status'], 'confirmed')
+        second = self.submit(opener=save)
+        self.assertEqual(second['status'], 'already-recorded')
+        self.assertFalse(second['data']['openedUrl'])
+        self.assertEqual(len(self.urls), 1)
+        self.assertEqual(len(self.reader.records), 1)
+
+    def test_pending_never_replays_then_can_resolve_by_fresh_read(self):
+        self.assertEqual(self.submit()['status'], 'pending')
+        result = self.submit()
+        self.assertEqual(result['code'], 'PREVIOUS_ATTEMPT_NOT_RETRIED')
+        self.assertFalse(result['data']['openedUrl'])
+        self.reader.records.append(self.reader.saved_row())
+        self.assertEqual(self.submit()['status'], 'already-recorded')
+        self.assertEqual(len(self.urls), 1)
+
+    def test_same_request_different_intent_rejected(self):
+        self.submit()
+        for changed in [options(amount='2'), options(note='different')]:
+            with self.assertRaisesRegex(icost.IcostError, 'different intent'):
+                self.submit(changed)
+        self.assertEqual(len(self.urls), 1)
+
+    def test_existing_record_without_local_journal_is_verified(self):
+        self.reader.records.append(self.reader.saved_row())
+        result = self.submit()
+        self.assertEqual(result['status'], 'already-recorded')
+        self.assertEqual(self.urls, [])
+        self.assertEqual(icost.show_operation('offline_001', self.directory)['status'], 'confirmed')
+
+    def test_changed_note_rejected_even_without_local_journal(self):
+        self.reader.records = [self.reader.saved_row(options(note='previous note'))]
+        with self.assertRaises(icost.IcostError): self.submit()
+        self.assertEqual(self.urls, [])
+
+    def test_existing_marked_record_all_fields_checked(self):
+        variants = [dict(amount='0.02'), dict(currency='USD'), dict(accountId='real-account'),
+                    dict(noBudget=False), dict(noCount=False), dict(bookId='another-book'),
+                    dict(categoryId='wrong-category'), dict(type=1), dict(id=None),
+                    dict(fromAccountId='real-account'), dict(toAccountId='real-account')]
+        for change in variants:
+            with self.subTest(change=change):
+                self.reader.records = [self.reader.saved_row(**change)]
+                with self.assertRaises(icost.IcostError): self.submit()
+        self.assertEqual(self.urls, [])
+
+    def test_duplicate_marker_rejected_before_dispatch(self):
+        self.reader.records = [self.reader.saved_row(), self.reader.saved_row(id='second')]
+        with self.assertRaises(icost.IcostError): self.submit()
+        self.assertEqual(self.urls, [])
+
+    def test_opener_is_called_only_after_durable_pending_record(self):
+        def check(_):
+            operation = icost.show_operation('offline_001', self.directory)
+            self.assertEqual(operation['status'], 'pending')
+            raise subprocess.TimeoutExpired('fake-opener', 15)
+        result = self.submit(opener=check)
+        self.assertEqual(result['code'], 'DISPATCH_UNCERTAIN')
+        self.assertIsNone(result['data']['openedUrl'])
+        self.assertEqual(self.submit()['code'], 'PREVIOUS_ATTEMPT_NOT_RETRIED')
+
+    def test_crash_after_pending_does_not_make_request_retryable(self):
+        def interrupt(_): raise KeyboardInterrupt()
+        with self.assertRaises(KeyboardInterrupt): self.submit(opener=interrupt)
+        self.assertEqual(icost.show_operation('offline_001', self.directory)['status'], 'pending')
+        self.assertEqual(self.submit()['code'], 'PREVIOUS_ATTEMPT_NOT_RETRIED')
+        self.assertEqual(self.urls, [])
+
+    def test_lost_confirmed_record_does_not_reopen(self):
+        self.reader.records = [self.reader.saved_row()]
+        self.submit()
+        self.reader.records = []
+        self.assertEqual(self.submit()['status'], 'pending')
+        self.assertEqual(self.urls, [])
+
+    def test_changed_source_before_dispatch_rejected(self):
+        self.reader.changed = True
+        with self.assertRaises(icost.IcostError): self.submit()
+        self.assertEqual(self.urls, [])
+
+    def test_changed_source_after_dispatch_stays_unconfirmed(self):
+        def change(_): self.reader.changed = True
+        self.assertEqual(self.submit(opener=change)['code'], 'READBACK_FAILED')
+        self.assertEqual(icost.show_operation('offline_001', self.directory)['status'], 'unknown')
+
+    def test_readback_mismatch_after_dispatch_not_success(self):
+        def wrong(_): self.reader.records.append(self.reader.saved_row(accountId='real-account'))
+        self.assertEqual(self.submit(opener=wrong)['status'], 'pending')
+
+    def test_concurrent_lock_rejected(self):
+        with icost.operation_store(self.directory):
+            with self.assertRaises(icost.IcostError) as error: self.submit()
+            self.assertEqual(error.exception.code, 'OPERATION_BUSY')
+        self.assertEqual(self.urls, [])
+
+    def test_private_state_and_database_modes(self):
+        self.submit()
+        self.assertEqual(self.directory.stat().st_mode & 0o777, 0o700)
+        for name in ['operations.lock', 'operations.sqlite3']:
+            self.assertEqual((self.directory / name).stat().st_mode & 0o777, 0o600)
+
+    def test_hardlinked_database_is_rejected_before_changing_target_permissions(self):
+        self.directory.mkdir()
+        source = Path(self.temp.name) / 'unrelated.realm'
+        source.write_bytes(b'untouched')
+        source.chmod(0o644)
+        (self.directory / 'operations.sqlite3').hardlink_to(source)
+        with self.assertRaises(icost.IcostError): self.submit()
+        with self.assertRaises(icost.IcostError): icost.show_operation('offline_001', self.directory)
+        self.assertEqual(source.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(source.read_bytes(), b'untouched')
+        self.assertEqual(self.urls, [])
+
+    def test_hardlinked_lock_is_rejected_before_changing_target_permissions(self):
+        self.directory.mkdir()
+        source = Path(self.temp.name) / 'unrelated.realm'
+        source.write_bytes(b'untouched')
+        source.chmod(0o644)
+        (self.directory / 'operations.lock').hardlink_to(source)
+        with self.assertRaises(icost.IcostError): self.submit()
+        self.assertEqual(source.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(source.read_bytes(), b'untouched')
+        self.assertEqual(self.urls, [])
+
+    def test_empty_existing_journal_is_not_silently_reinitialized(self):
+        self.directory.mkdir()
+        (self.directory / 'operations.sqlite3').touch()
+        with self.assertRaises(icost.IcostError) as error: self.submit()
+        self.assertEqual(error.exception.code, 'STATE_FORMAT_UNSUPPORTED')
+        self.assertEqual(self.urls, [])
+
+    def test_foreign_database_preserved_without_new_operation_table(self):
+        self.directory.mkdir()
+        database = self.directory / 'operations.sqlite3'
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute('CREATE TABLE unrelated (value TEXT)')
+            connection.execute("INSERT INTO unrelated VALUES ('keep')")
+        with self.assertRaises(icost.IcostError): self.submit()
+        with closing(sqlite3.connect(database)) as connection, connection:
+            self.assertEqual(connection.execute('SELECT * FROM unrelated').fetchall(), [('keep',)])
+            self.assertEqual(connection.execute("SELECT name FROM sqlite_master WHERE name='operations'").fetchall(), [])
+        self.assertEqual(self.urls, [])
+
+    def test_original_v0_layout_is_recognized_without_losing_pending_intent(self):
+        self.submit()
+        database = self.directory / 'operations.sqlite3'
+        with closing(sqlite3.connect(database)) as connection, connection:
+            connection.execute('PRAGMA application_id=0')
+            connection.execute('PRAGMA user_version=0')
+            connection.execute('DROP TABLE imports')
+        self.assertEqual(icost.show_operation('offline_001', self.directory)['status'], 'pending')
+        self.assertEqual(self.submit()['code'], 'PREVIOUS_ATTEMPT_NOT_RETRIED')
+        with closing(sqlite3.connect(database)) as connection, connection:
+            self.assertEqual(connection.execute('PRAGMA application_id').fetchone()[0], icost.STORE_ID)
+            self.assertEqual(connection.execute('SELECT count(*) FROM operations').fetchone()[0], 1)
+        self.assertEqual(len(self.urls), 1)
+
+    def test_cross_process_lock_is_enforced(self):
+        program = ('import icost,sys; from pathlib import Path\n'
+                   'try:\n with icost.operation_store(Path(sys.argv[1])): print("UNEXPECTED")\n'
+                   'except icost.IcostError as error: print(error.code)\n')
+        with icost.operation_store(self.directory):
+            child = subprocess.run([sys.executable, '-c', program, str(self.directory)],
+                                   cwd=Path(icost.__file__).parent, capture_output=True, text=True, timeout=5)
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(child.stdout.strip(), 'OPERATION_BUSY')
+
+    def test_symlink_state_rejected(self):
+        real = Path(self.temp.name) / 'real'
+        real.mkdir()
+        self.directory.symlink_to(real, target_is_directory=True)
+        with self.assertRaises(icost.IcostError): self.submit()
+
+
+class ValidationTests(unittest.TestCase):
+    def setUp(self): self.reader = FixtureReader()
+
+    def test_url_uses_documented_keys_and_percent_encoded_values(self):
+        opts = options(note='A+B / #&?\n中文')
+        intent, url = icost.prepare(opts, self.reader.context(icost.marker(opts)))
+        from urllib.parse import unquote, urlsplit
+        native = {unquote(k): unquote(v) for k, v in
+                  (pair.split('=', 1) for pair in urlsplit(url).query.split('&'))}
+        self.assertEqual(native['book'], icost.TEST_NAME)
+        self.assertEqual(native['remark'], intent['remark'])
+        self.assertEqual(native['amount'], '0.01')
+        self.assertEqual(native['account'], '')
+        self.assertEqual(native['noBudget'], '1')
+        self.assertEqual(native['noCount'], '1')
+        self.assertNotIn('bookId=', url)
+        self.assertIn('%20', url)
+        self.assertIn('%2B', url)
+
+    def test_decimal_canonicalization_is_exact(self):
+        for raw, expected in [('0.01', '0.01'), ('001.20', '1.20'), ('.1', '0.10'), ('2', '2.00'),
+                              ('123456789012345678901234567890.01', '123456789012345678901234567890.01')]:
+            self.assertEqual(icost.amount_text(raw), expected)
+        for raw in ['0', '-1', 'NaN', 'Infinity', '1.001', '1e2', '', '1,23', '9' * 61]:
+            with self.subTest(raw=raw), self.assertRaises(icost.IcostError): icost.amount_text(raw)
+
+    def test_names_ambiguous_and_stable_ids_supported(self):
+        rows = [dict(id='a', title='same'), dict(id='b', title='same')]
+        with self.assertRaises(icost.IcostError): icost.resolve(rows, 'same')
+        self.assertEqual(icost.resolve(rows, 'b')['id'], 'b')
+
+    def test_write_scope_requires_both_name_and_id(self):
+        for opts in [options(book='日常'), options(currency='USD')]:
+            with self.assertRaises(icost.IcostError): icost.prepare(opts, self.reader.context(icost.marker(opts)))
+        self.reader.books[0]['title'] = 'renamed'
+        with self.assertRaises(icost.IcostError): icost.prepare(options(book=icost.TEST_ID), self.reader.context('x'))
+
+    def test_category_must_be_unique_active_expense_in_test_book(self):
+        for change in [dict(deleted=True), dict(archived=True), dict(status=1), dict(type=1), dict(bookId='other')]:
+            reader = FixtureReader()
+            reader.categories[0].update(change)
+            with self.subTest(change=change), self.assertRaises(icost.IcostError):
+                icost.prepare(options(), reader.context('x'))
+        self.reader.categories *= 2
+        with self.assertRaises(icost.IcostError): icost.prepare(options(), self.reader.context('x'))
+
+    def test_name_collisions_are_rejected_even_when_using_stable_ids(self):
+        self.reader.books.append(dict(id='other', title=icost.TEST_NAME, status=0, archived=False))
+        with self.assertRaises(icost.IcostError):
+            icost.prepare(options(book=icost.TEST_ID), self.reader.context('x'))
+        self.reader.books[-1]['archived'] = True
+        with self.assertRaises(icost.IcostError):
+            icost.prepare(options(book=icost.TEST_ID), self.reader.context('x'))
+        self.reader = FixtureReader()
+        self.reader.categories.append({**self.reader.categories[0], 'id': 'other-category'})
+        with self.assertRaises(icost.IcostError):
+            icost.prepare(options(category='category-1'), self.reader.context('x'))
+        self.reader.categories[-1]['deleted'] = True
+        with self.assertRaises(icost.IcostError):
+            icost.prepare(options(category='category-1'), self.reader.context('x'))
+
+    def test_invalid_request_ids_and_notes(self):
+        for value in ['x&book=real', '', '../x', 'x' * 65, '中文']:
+            with self.assertRaises(icost.IcostError): icost.validate_write_options(options(request_id=value))
+        for value in ['x' * 2001, 'a\0b']:
+            with self.assertRaises(icost.IcostError): icost.validate_write_options(options(note=value))
+
+    def test_date_boundaries_use_local_midnight_and_half_open_range(self):
+        self.assertEqual(icost.date_epoch('2026-11-03'), 1793635200)
+        self.assertEqual(icost.date_epoch('2026-11-04') - icost.date_epoch('2026-11-03'), 86400)
+        for value in ['20261103', '2026-02-30', 'not-a-date']:
+            with self.assertRaises(icost.IcostError): icost.date_epoch(value)
+
+
+class CliTests(unittest.TestCase):
+    def test_background_delivery_requests_hidden_launch_without_front_activation(self):
+        for background, expected in [(False, []), (True, ['-g', '-j'])]:
+            with self.subTest(background=background), patch('icost.subprocess.run') as run:
+                REAL_OPEN_URL('icost://expense?amount=0.01', background=background)
+                self.assertEqual(run.call_args.args[0], ['/usr/bin/open', *expected, '-b',
+                    'com.gostraight.smallAccountBook', 'icost://expense?amount=0.01'])
+        with patch('icost.subprocess.run') as run:
+            REAL_OPEN_URL('icost://asset_main')
+            self.assertEqual(run.call_args.args[0][:3], ['/usr/bin/open', '-g', '-j'])
+        for extra in ([], ['--background']):
+            self.assertTrue(icost.parser().parse_args(['record', 'add', '--book', 'offline',
+                '--amount', '0.01', '--request-id', 'offline-background', *extra]).background)
+            self.assertTrue(icost.parser().parse_args(['records', 'import', '--file', 'offline.csv',
+                '--batch-id', 'offline', *extra]).background)
+
+    def test_default_cli_confirmation_uses_hidden_opener(self):
+        for index, extra in enumerate(([], ['--background'])):
+            with self.subTest(extra=extra), patch('icost.open_url', REAL_OPEN_URL), \
+                    patch('icost.subprocess.run') as run, redirect_stdout(io.StringIO()):
+                code = icost.main(self.write_args() + ['--confirm', '--json', *extra],
+                                  reader=self.reader, directory=self.directory / str(index))
+            self.assertEqual(code, 2)  # Mock does not create a record; pending is expected.
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][:5],
+                             ['/usr/bin/open', '-g', '-j', '-b', 'com.gostraight.smallAccountBook'])
+
+    def setUp(self):
+        self.reader = FixtureReader()
+        self.temp = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temp.name) / 'state'
+        self.urls = []
+
+    def tearDown(self): self.temp.cleanup()
+
+    def run_cli(self, args):
+        with redirect_stdout(io.StringIO()) as output:
+            code = icost.main(args, reader=self.reader, opener=self.urls.append, directory=self.directory)
+        return code, json.loads(output.getvalue())
+
+    def write_args(self):
+        return ['record', 'add', '--book', icost.TEST_NAME, '--category', '应用软件', '--amount', '0.01',
+                '--request-id', 'offline_001']
+
+    def test_default_write_mode_is_dry_run_and_does_not_create_state(self):
+        code, output = self.run_cli(self.write_args() + ['--json'])
+        self.assertEqual((code, output['status']), (0, 'dry-run'))
+        self.assertFalse(output['data']['openedUrl'])
+        self.assertFalse(self.directory.exists())
+        self.assertEqual(self.urls, [])
+
+    def test_json_flag_before_or_after_command(self):
+        for args in [['--json', 'books', 'list'], ['books', 'list', '--json']]:
+            self.assertEqual(self.run_cli(args)[1]['status'], 'ok')
+
+    def test_api_version_on_success_preview_and_error(self):
+        for args in [['doctor'], self.write_args(), ['missing']]:
+            self.assertEqual(self.run_cli(args)[1]['apiVersion'], 2)
+
+    def test_post_dispatch_storage_failure_stays_pending_and_never_replays(self):
+        original = icost.store_state
+        count = 0
+        def fail_after_dispatch(*args, **kwargs):
+            nonlocal count
+            count += 1
+            if count > 1: raise sqlite3.OperationalError('synthetic disk full')
+            return original(*args, **kwargs)
+        with patch('icost.store_state', side_effect=fail_after_dispatch):
+            code, result = self.run_cli(self.write_args() + ['--confirm'])
+        self.assertEqual((code, result['code']), (2, 'POST_DISPATCH_FAILURE'))
+        self.assertTrue(result['data']['openedUrl'])
+        self.assertEqual(icost.show_operation('offline_001', self.directory)['status'], 'pending')
+        self.run_cli(self.write_args() + ['--confirm'])
+        self.assertEqual(len(self.urls), 1)
+
+    def test_storage_failure_before_dispatch_never_opens(self):
+        with patch('icost.store_state', side_effect=sqlite3.OperationalError('synthetic commit failure')):
+            code, result = self.run_cli(self.write_args() + ['--confirm'])
+        self.assertEqual((code, result['code']), (1, 'STATE_UNAVAILABLE'))
+        self.assertEqual(self.urls, [])
+
+    def test_corrupt_journal_fails_closed_with_clear_code(self):
+        self.directory.mkdir()
+        database = self.directory / 'operations.sqlite3'
+        database.write_bytes(b'not a sqlite journal')
+        code, result = self.run_cli(self.write_args() + ['--confirm'])
+        self.assertEqual((code, result['code']), (1, 'STATE_CORRUPT'))
+        self.assertEqual(database.read_bytes(), b'not a sqlite journal')
+        self.assertEqual(self.urls, [])
+
+    def test_parser_errors_are_structured_json(self):
+        for args in [[], ['missing'], self.write_args() + ['--confirm', '--dry-run']]:
+            code, output = self.run_cli(args + ['--json'])
+            self.assertEqual((code, output['code']), (1, 'INVALID_ARGUMENTS'))
+        self.assertEqual(self.urls, [])
+
+    def test_invalid_page_and_date_fail_before_reader(self):
+        base = ['records', 'list', '--book', icost.TEST_NAME]
+        for extra in [['--limit', '0'], ['--limit', '501'], ['--offset', '-1'],
+                      ['--from', '2026-11-03', '--to', '2026-11-03']]:
+            code, result = self.run_cli(base + extra)
+            self.assertEqual(code, 1)
+            self.assertEqual(result['status'], 'error')
+        self.assertEqual(self.reader.calls, [])
+
+    def test_record_query_passes_bounded_dates_to_reader(self):
+        code, output = self.run_cli(['records', 'list', '--book', icost.TEST_NAME,
+                                    '--from', '2026-11-03', '--to', '2026-11-04', '--limit', '1'])
+        self.assertEqual(code, 0)
+        query = self.reader.calls[-1]
+        self.assertEqual(query['bookId'], icost.TEST_ID)
+        self.assertEqual(query['limit'], 1)
+        self.assertEqual(query['fromEpochMs'], icost.date_epoch('2026-11-03') * 1000)
+        self.assertEqual(output['meta']['dateInterval'], '[from,to)')
+
+    def test_unconfirmed_result_has_nonzero_exit_and_operation_show(self):
+        code, result = self.run_cli(self.write_args() + ['--confirm'])
+        self.assertEqual((code, result['status']), (2, 'pending'))
+        code, result = self.run_cli(['operations', 'show', 'offline_001'])
+        self.assertEqual(code, 0)
+        self.assertEqual(result['data']['status'], 'pending')
+        self.assertEqual(result['data']['requestId'], 'offline_001')
+        self.assertIsNone(result['data']['recordId'])
+        self.assertNotIn('request_id', result['data'])
+        self.assertEqual(len(self.urls), 1)
+
+    def test_pending_preview_never_suggests_another_dispatch(self):
+        self.run_cli(self.write_args() + ['--confirm'])
+        code, output = self.run_cli(self.write_args())
+        self.assertEqual((code, output['status']), (0, 'dry-run'))
+        self.assertFalse(output['data']['wouldDispatch'])
+        self.assertEqual(output['data']['operationStatus'], 'pending')
+        code, output = self.run_cli(self.write_args() + ['--note', 'changed'])
+        self.assertEqual((code, output['code']), (1, 'REQUEST_ID_INTENT_MISMATCH'))
+        self.assertEqual(len(self.urls), 1)
+
+    def test_unknown_operation_does_not_initialize_state(self):
+        code, result = self.run_cli(['operations', 'show', 'none'])
+        self.assertEqual((code, result['code']), (1, 'OPERATION_NOT_FOUND'))
+        self.assertFalse(self.directory.exists())
+
+
+class SnapshotTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.source = self.root / 'live.realm'
+        self.source.write_bytes(b'offline source bytes')
+        self.info = self.root / 'Info.plist'
+        self.info.write_bytes(plistlib.dumps({'CFBundleShortVersionString': '4.7.0'}))
+
+    def tearDown(self): self.temp.cleanup()
+
+    def capture(self): return icost_reader.capture({'action': 'doctor'}, source=self.source, info_path=self.info)
+
+    def test_version_mismatch_refused_before_opening_snapshot(self):
+        self.info.write_bytes(plistlib.dumps({'CFBundleShortVersionString': 'future'}))
+        with patch('icost_reader.subprocess.run') as run, self.assertRaises(icost.IcostError): self.capture()
+        run.assert_not_called()
+
+    def test_source_and_copy_must_match(self):
+        with patch('icost_reader.digest', side_effect=['a', 'b']), self.assertRaises(icost.IcostError): self.capture()
+
+    def test_reader_never_receives_live_file_and_snapshot_is_cleaned(self):
+        copies = []
+        def read(command, **kwargs):
+            path = Path(command[-1])
+            copies.append(path)
+            self.assertNotEqual(path, self.source)
+            self.assertEqual(path.read_bytes(), self.source.read_bytes())
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+            return subprocess.CompletedProcess(command, 0, json.dumps({'schemaVersion': 25101000101, 'data': {}}), '')
+        with patch('icost_reader.subprocess.run', side_effect=read): result = self.capture()
+        self.assertFalse(copies[0].exists())
+        self.assertEqual(result['meta']['cloudFreshness'], 'unknown')
+        self.assertFalse(result['meta']['sourceChangedAfterCapture'])
+        self.assertEqual(self.source.read_bytes(), b'offline source bytes')
+
+    def test_schema_mismatch_and_dependency_errors_are_clear(self):
+        bad_schema = subprocess.CompletedProcess([], 0, json.dumps({'schemaVersion': 99, 'data': {}}), '')
+        missing = subprocess.CompletedProcess([], 1, '', json.dumps({'code': 'DEPENDENCY_MISSING', 'message': 'Install dependencies'}))
+        for result in [bad_schema, missing]:
+            with patch('icost_reader.subprocess.run', return_value=result), self.assertRaises(icost.IcostError): self.capture()
+
+    def test_copy_hash_is_checked_independently_of_source_hash(self):
+        with patch('icost_reader.digest', side_effect=['same', 'same', 'different']), self.assertRaises(icost.IcostError):
+            self.capture()
+
+    def test_reader_timeout_cleans_snapshot(self):
+        copies = []
+        def timeout(command, **kwargs):
+            copies.append(Path(command[-1]))
+            raise subprocess.TimeoutExpired(command, 60)
+        with patch('icost_reader.subprocess.run', side_effect=timeout), self.assertRaises(icost.IcostError) as error:
+            self.capture()
+        self.assertEqual(error.exception.code, 'READER_TIMEOUT')
+        self.assertFalse(copies[0].parent.exists())
+
+    def test_invalid_reader_shape_is_rejected(self):
+        for value in [None, [], {'schemaVersion': 25101000101}, {'schemaVersion': 25101000101, 'data': []}]:
+            result = subprocess.CompletedProcess([], 0, json.dumps(value), '')
+            with patch('icost_reader.subprocess.run', return_value=result), self.assertRaises(icost.IcostError) as error:
+                self.capture()
+            self.assertEqual(error.exception.code, 'INVALID_READER_OUTPUT')
+
+    def test_source_change_after_capture_is_reported_not_hidden(self):
+        result = subprocess.CompletedProcess([], 0, json.dumps({'schemaVersion': 25101000101, 'data': {}}), '')
+        with patch('icost_reader.subprocess.run', return_value=result), patch('icost_reader.digest', side_effect=['a', 'a', 'a', 'b']):
+            response = self.capture()
+        self.assertTrue(response['meta']['sourceChangedAfterCapture'])
+        self.assertEqual(response['meta']['sourceSha256AtCapture'], 'a')
+
+    def test_symlink_source_refused(self):
+        link = self.root / 'link.realm'
+        link.symlink_to(self.source)
+        with self.assertRaises(icost.IcostError):
+            icost_reader.capture({'action': 'doctor'}, source=link, info_path=self.info)
+
+
+if __name__ == '__main__':
+    unittest.main()

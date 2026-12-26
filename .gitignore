@@ -1,0 +1,13 @@
+node_modules/
+*.realm
+*.realm.*
+*.sqlite*
+*.jsonl
+*.ndjson
+*.csv
+*.xlsx
+private/
+*.log
+__pycache__/
+.DS_Store
+bin/icost-realm-writer

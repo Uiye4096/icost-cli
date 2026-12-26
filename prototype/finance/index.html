@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>财务 · Paseo 界面原型</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="motion.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="workspace-bar"><span class="workspace-brand">paseo<span class="brand-dot">.</span></span><span class="workspace-divider"></span><span class="workspace-tab"><span class="mini-icon">▥</span> 财务</span><span class="workspace-trailing">个人工作空间 <span class="avatar">U</span></span></div>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="app-identity"><span class="app-mark">↗</span><div><strong>财务</strong><small>iCost</small></div></div>
+      <div class="nav-caption">工作空间</div>
+      <nav class="desktop-nav" aria-label="财务页面"></nav>
+      <div class="sidebar-bottom"><span class="demo-dot"></span> 本地演示<div>未连接真实账本</div></div>
+    </aside>
+    <main>
+      <header class="page-header"><div><h1 id="page-title">财务总览</h1><p id="page-subtitle">2026 年 10 月 · 日常账本 · CNY</p></div><div class="header-tools"><span class="demo-badge">演示数据</span><button class="icon-button" id="refresh" aria-label="刷新演示数据" title="刷新演示数据"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 7a8 8 0 1 0 1 8M19 3v5h-5"/></svg></button></div></header>
+      <div class="toolbar"><div class="filters"><div class="select-wrap"><span class="filter-icon">▤</span><select id="book" aria-label="账本"><option value="daily">日常账本</option><option value="travel">旅行账本</option></select></div><div class="select-wrap"><span class="filter-icon">▦</span><select id="month" aria-label="月份"><option value="10">2026 年 10 月</option><option value="9">2026 年 9 月</option></select></div><div class="select-wrap currency-wrap"><select id="currency" aria-label="币种"><option value="CNY">CNY</option><option value="USD">USD</option></select></div></div><div class="data-status"><span class="status-dot"></span><span id="data-updated">演示快照</span><span class="status-separator">/</span><span>未连接 iCloud</span></div></div>
+      <section id="overview" class="page-view">
+        <div class="kpi-grid" id="kpis"></div>
+        <div class="chart-grid">
+          <section class="panel trend-panel"><div class="panel-heading"><div><h2>支出走势</h2><p>按记账日期汇总</p></div><div class="segmented" aria-label="趋势粒度"><button data-period="day" aria-pressed="true">每日</button><button data-period="week" aria-pressed="false">每周</button></div></div><div class="trend-meta"><div class="trend-readout" aria-live="polite" aria-atomic="true"><span id="trend-date"></span><strong id="trend-value"></strong><small id="trend-previous" hidden></small></div><button id="trend-compare" class="trend-compare" aria-pressed="false"><i></i>上月对比</button></div><div id="trend-chart" class="trend-chart"></div><div class="chart-bottom"><span id="trend-caption"></span><span id="trend-unit">单位：元</span></div></section>
+          <section class="panel category-panel"><div class="panel-heading"><div><h2>支出分类</h2><p>点击分类查看流水</p></div><span class="count-label" id="category-count"></span></div><div id="category-chart"></div></section>
+        </div>
+        <div class="lower-grid"><section class="panel insight-panel"><div class="panel-heading"><h2><span class="spark">✦</span> 支出变化</h2><span class="soft-label">本月观察</span></div><div id="insight"></div></section><section class="panel account-panel"><div class="panel-heading"><h2>常用账户</h2><button class="text-button" data-navigate="accounts">全部账户 ↗</button></div><div id="account-preview"></div></section></div>
+        <section class="panel transactions-panel"><div class="panel-heading"><div class="inline-heading"><h2>最近流水</h2><span class="count-label" id="recent-count"></span></div><button class="text-button" data-navigate="records">查看全部 ↗</button></div><div id="recent-records"></div></section>
+      </section>
+      <section id="records" class="page-view" hidden><section class="panel full-panel"><div class="panel-heading"><div><h2>流水明细</h2><p id="record-summary"></p></div><button id="clear-filter" class="text-button" hidden>清除分类筛选 ×</button></div><label class="search-box"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="6"/><path d="m15 15 5 5"/></svg><input id="search" type="search" placeholder="搜索分类、账户或备注" aria-label="搜索流水"></label><div id="all-records"></div><div class="load-area"><button class="outline-button" id="load-more">显示更多</button></div></section></section>
+      <section id="accounts" class="page-view" hidden><div class="section-intro">账户按原币种展示，未进行汇率折算。</div><div id="account-grid" class="account-grid"></div><div class="note-strip">此处余额为独立演示快照；不与单月流水推算的余额混用。</div></section>
+      <section id="analysis" class="page-view" hidden><div class="analysis-intro"><h2>分类与大额支出</h2><p>点击分析项可查看对应流水。</p></div><div id="analysis-cards"></div></section>
+      <footer class="page-footer"><span>只读界面原型 · 所有金额均为合成演示数据</span><span>原币种分析 · 不计转账 · 未接入真实账本</span></footer>
+    </main>
+  </div>
+  <nav class="mobile-nav" aria-label="手机财务页面"></nav>
+  <dialog id="record-dialog"><div class="dialog-heading"><h2>流水详情</h2><button class="icon-button" id="close-dialog" aria-label="关闭详情">×</button></div><div id="record-detail"></div><p class="dialog-note">这是一条演示记录，未连接 iCost 数据库。</p></dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

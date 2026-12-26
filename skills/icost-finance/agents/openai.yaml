@@ -1,0 +1,4 @@
+interface:
+  display_name: "iCost 财务管理"
+  short_description: "结合历史习惯处理日常记账、账单导入、查账与按需收支分析"
+  default_prompt: "使用 $icost-finance 帮我处理这笔账或分析我的收支，按已约定规则核对账户与重复记录。"

@@ -1,0 +1,4 @@
+type,book,category,amount,currency,account,from_account,to_account,date,time,note,no_count,no_budget,request_id
+expense,你的账本ID,你的支出分类ID,12.50,CNY,,,,2026-11-03,12:00,示例支出,0,0,source_demo_expense_001
+income,你的账本ID,你的收入分类ID,100.00,CNY,你的CNY账户ID,,,2026-11-03,08:30,示例收入,0,0,source_demo_income_001
+transfer,你的账本ID,,20.00,CNY,,你的转出CNY账户ID,你的转入CNY账户ID,2026-11-03,18:00,示例转账,0,0,source_demo_transfer_001

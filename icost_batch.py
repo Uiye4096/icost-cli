@@ -1,0 +1,502 @@
+"""Guarded single-transaction batch rollback and batch edit (v0.9).
+
+Both commands use `bin/icost-realm-writer tx` so every record mutation and
+post-anchor account balance update commits atomically in a single Realm write
+transaction, require `--plan-hash` on `--confirm`, back up the full `Data`
+directory, and verify every affected record/account via fresh readback:
+  * `batch rollback <batch-id>`: resolves active simple type=0/1 records belonging
+    to `<batch-id>` (matching `icost-cli:import_<batch-id>_rN`, `icost-cli:<batch-id>`,
+    or request IDs stored in the local `imports` journal), soft-deletes them
+    (`status=2, syncStatus=0, modifyTp=now`), and reverses post-anchor account
+    `rawPrice` deltas using each account's latest `type=2` anchor.
+  * `batch edit`: reclassifies (`--category`), appends notes (`--append-note`),
+    edits tags (`--add-tag`, `--remove-tag`, `--tags`, `--clear-tags`), or toggles
+    `--no-count`/`--count`/`--no-budget`/`--budget` across a `--batch-id` or
+    explicit `--ids`/`--id` list of active simple type=0/1 records.
+"""
+from __future__ import annotations
+
+from decimal import Decimal
+import json
+import sqlite3
+from pathlib import Path
+from types import SimpleNamespace
+
+from icost_currencies import CURRENCY_DIGITS
+from icost_reader import IcostError
+from icost_realm import (_apply_tags_edit, _convert_amount, _decimal_or_none,
+                         _marker_prefix, _plan_hash, _record_lock_fields,
+                         ensure_simple_record, project_record, tx_update)
+from icost_reconcile import _quantize, account_latest_anchor, is_after_anchor
+from icost_requests import active_categories, request_id, resolve
+import icost_realm as _realm_module
+
+
+def now_ms():
+    return _realm_module.now_ms()
+
+
+KINDS = ('batch-rollback', 'batch-edit')
+MAX_BATCH_SIZE = 50
+
+
+def _validate_batch_id(value: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise IcostError('INVALID_BATCH_ID', 'A non-empty batch ID is required')
+    bid = value.strip()
+    request_id(bid)
+    if len(bid) > 40:
+        raise IcostError('INVALID_BATCH_ID', 'Batch IDs are limited to 40 characters')
+    return bid
+
+
+def _journal_request_ids(batch_id: str, directory: Path | None) -> list[str]:
+    if directory is None:
+        return []
+    db_path = Path(directory) / 'operations.sqlite3'
+    if not db_path.is_file() or db_path.is_symlink() or Path(directory).is_symlink():
+        return []
+    try:
+        conn = sqlite3.connect(db_path.resolve().as_uri() + '?mode=ro', uri=True)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error:
+        return []
+    try:
+        has_tbl = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='imports'").fetchone()
+        if not has_tbl:
+            return []
+        row = conn.execute('SELECT manifest FROM imports WHERE batch_id=?', (batch_id,)).fetchone()
+        if row is None:
+            return []
+        manifest = json.loads(row['manifest'])
+        ids = [r.get('requestId') for r in manifest.get('rows', []) if isinstance(r.get('requestId'), str) and r.get('requestId')]
+        return ids[:500]
+    except (sqlite3.Error, ValueError, TypeError):
+        return []
+    finally:
+        conn.close()
+
+
+def _parse_id_list(options) -> list[str]:
+    ids_raw = getattr(options, 'ids', None)
+    id_items = getattr(options, 'id', None) or []
+    out: list[str] = []
+    seen = set()
+    if ids_raw is not None:
+        for part in str(ids_raw).split(','):
+            tok = part.strip()
+            if not tok:
+                raise IcostError('INVALID_ARGUMENTS', '--ids contains an empty record ID')
+            if tok not in seen:
+                seen.add(tok)
+                out.append(tok)
+    for item in id_items:
+        tok = str(item).strip()
+        if not tok:
+            raise IcostError('INVALID_ARGUMENTS', '--id must be non-empty')
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
+
+
+# --------------------------------------------------------------------------- context
+
+def load_context_with_dir(kind, options, reader, realm_path, directory=None):
+    from icost_realm import capture
+    if kind == 'batch-rollback':
+        bid = _validate_batch_id(options.batch_id)
+        req_ids = _journal_request_ids(bid, directory)
+        req = {'action': 'writeContext', 'batchId': bid}
+        if req_ids:
+            req['batchRequestIds'] = req_ids
+        return capture(req, reader, realm_path)
+
+    # batch-edit
+    bid = getattr(options, 'batch_id', None)
+    id_list = _parse_id_list(options)
+    if bid is not None and id_list:
+        raise IcostError('INVALID_ARGUMENTS', '--batch-id and --ids/--id are mutually exclusive')
+    if bid is None and not id_list:
+        raise IcostError('INVALID_ARGUMENTS', 'batch edit requires --batch-id or --ids/--id')
+    if bid is not None:
+        bid = _validate_batch_id(bid)
+        req_ids = _journal_request_ids(bid, directory)
+        req = {'action': 'writeContext', 'batchId': bid}
+        if req_ids:
+            req['batchRequestIds'] = req_ids
+        return capture(req, reader, realm_path)
+    if len(id_list) > MAX_BATCH_SIZE:
+        raise IcostError('BATCH_TOO_LARGE', f'Batch edit is limited to {MAX_BATCH_SIZE} records (got {len(id_list)})')
+    return capture({'action': 'writeContext', 'recordIds': id_list}, reader, realm_path)
+
+
+def load_context(kind, options, reader, realm_path):
+    return load_context_with_dir(kind, options, reader, realm_path, None)
+
+
+# --------------------------------------------------------------------------- helpers
+
+def _resolve_batch_targets(options, ctx, *, action: str) -> tuple[str, list[dict]]:
+    bid = getattr(options, 'batch_id', None)
+    if bid is not None:
+        bid = _validate_batch_id(bid)
+        records = [r for r in (ctx.get('batchRecords') or []) if r.get('status') in (0, 1)]
+        if not records:
+            raise IcostError('BATCH_NOT_FOUND', f'No active records found for batch ID {bid!r}')
+        if len(records) > MAX_BATCH_SIZE:
+            raise IcostError('BATCH_TOO_LARGE',
+                             f'Batch {bid!r} has {len(records)} active records (max {MAX_BATCH_SIZE})')
+        source_label = f'batch:{bid}'
+    else:
+        id_list = _parse_id_list(options)
+        if not id_list:
+            raise IcostError('INVALID_ARGUMENTS', 'Provide --batch-id or --ids/--id')
+        if len(id_list) > MAX_BATCH_SIZE:
+            raise IcostError('BATCH_TOO_LARGE', f'Batch is limited to {MAX_BATCH_SIZE} records (got {len(id_list)})')
+        rec_map = ctx.get('recordMap') or {}
+        records = []
+        for rid in id_list:
+            rec = rec_map.get(rid)
+            if rec is None:
+                raise IcostError('NOT_FOUND', f'Record {rid!r} was not found')
+            if rec.get('status') not in (0, 1):
+                raise IcostError('RECORD_NOT_ACTIVE', f'Record {rid!r} is not active (status={rec.get("status")})')
+            records.append(rec)
+        source_label = f'ids:{len(records)}'
+
+    for rec in records:
+        try:
+            ensure_simple_record(rec, action)
+        except IcostError as error:
+            raise IcostError('BATCH_UNSUPPORTED_RECORD',
+                             f'Record {rec["id"]} cannot be batch-{action}ed: {error}') from error
+    return source_label, records
+
+
+# --------------------------------------------------------------------------- batch rollback
+
+def plan_rollback(options, ctx):
+    bid = _validate_batch_id(options.batch_id)
+    _, records = _resolve_batch_targets(options, ctx, action='rollback')
+
+    accounts_by_id = {a['id']: a for a in ctx.get('accounts', [])}
+    currency_rates = ctx.get('currencyRates')
+    now = now_ms()
+
+    ops = []
+    changes = []
+    warnings = [
+        f'Batch rollback soft-deletes {len(records)} active simple record(s) (status=2, syncStatus=0) in one tx',
+        'Pre-anchor records (on or before latest type=2 anchor) keep account rawPrice unchanged',
+    ]
+
+    acct_deltas: dict[str, Decimal] = {}
+    pre_anchor_skipped = 0
+    affected_records = []
+
+    for rec in records:
+        proj = project_record(rec, ctx)
+        expect = _record_lock_fields(rec)
+        ops.append(tx_update('ICRecordModel', rec['id'], expect,
+                             {'status': 2, 'syncStatus': 0, 'modifyTp': now}))
+        changes.append({'field': f'record:{rec["id"]}:status', 'from': rec.get('status'), 'to': 2})
+
+        aid = rec.get('accountId') or None
+        after_anchor = False
+        delta_acct = None
+        if aid and aid in accounts_by_id:
+            acct = accounts_by_id[aid]
+            acur = acct.get('currency') or 'CNY'
+            anchor = account_latest_anchor(ctx, aid)
+            after_anchor = is_after_anchor(rec.get('timestamp') or 0, rec['id'], anchor)
+            if after_anchor:
+                conv_amt, _ = _convert_amount_decimal(rec, acur, currency_rates)
+                if conv_amt is None:
+                    raise IcostError('UNSUPPORTED_CURRENCY',
+                                     f'Cannot convert record {rec["id"]} ({rec.get("currency")}) to account {acct.get("title")} ({acur})')
+                # Reversing expense (type=0) adds +amt; reversing income (type=1) subtracts -amt.
+                rev = conv_amt if rec.get('type') == 0 else -conv_amt
+                acct_deltas[aid] = acct_deltas.get(aid, Decimal(0)) + rev
+                delta_acct = _quantize(rev, acur)
+            else:
+                pre_anchor_skipped += 1
+                delta_acct = '0'
+
+        affected_records.append({
+            **proj,
+            'afterAnchor': after_anchor if aid else None,
+            'accountDelta': delta_acct,
+        })
+
+    expect_account_prices = {}
+    account_impact = []
+    for aid, delta in sorted(acct_deltas.items()):
+        acct = accounts_by_id[aid]
+        acur = acct.get('currency') or 'CNY'
+        raw_dec = _decimal_or_none(acct.get('rawPrice'))
+        if raw_dec is None:
+            raise IcostError('ACCOUNT_BALANCE_UNREADABLE', f'Account {acct.get("title")} rawPrice is unreadable')
+        new_price = _quantize(raw_dec + delta, acur) if delta != 0 else acct['rawPrice']
+        if delta != 0:
+            ops.append(tx_update('ICAssetModel', aid, {'price': acct['rawPrice']}, {'price': new_price}))
+            changes.append({'field': f'account:{acct["title"]}:rawPrice', 'from': acct['rawPrice'], 'to': new_price})
+        expect_account_prices[aid] = new_price
+        account_impact.append({
+            'accountId': aid, 'account': acct.get('title'), 'currency': acur,
+            'rawPriceBefore': acct['rawPrice'], 'delta': _quantize(delta, acur),
+            'projectedRawPrice': new_price,
+        })
+
+    before = {
+        'batchId': bid,
+        'recordCount': len(affected_records),
+        'records': affected_records,
+    }
+    after = {
+        'batchId': bid,
+        'rolledBackCount': len(affected_records),
+        'preAnchorSkippedCount': pre_anchor_skipped,
+        'status': 2,
+        'modifyTp': now,
+        'recordIds': [r['id'] for r in records],
+    }
+    payload = {
+        'kind': 'batch-rollback', 'batchId': bid,
+        'recordIds': [r['id'] for r in records],
+        'modifyTps': [r.get('modifyTp') for r in records],
+        'accountDeltas': {aid: str(d) for aid, d in sorted(acct_deltas.items())},
+    }
+    return {
+        'kind': 'batch-rollback', 'targetId': bid,
+        'target': {'type': 'batch', 'id': bid, 'recordCount': len(records)},
+        'planHash': _plan_hash(payload),
+        'before': before, 'after': after, 'changes': changes, 'warnings': warnings,
+        'accountImpact': account_impact,
+        'writer': {'op': 'tx', 'ops': ops},
+        'readbackRequest': {'recordIds': [r['id'] for r in records]},
+        'expectRecords': {r['id']: {'status': 2, 'syncStatus': 0, 'modifyTp': now} for r in records},
+        'expectAccountPrices': expect_account_prices,
+    }
+
+
+def _convert_amount_decimal(rec: dict, acct_currency: str, currency_rates: dict | None):
+    conv = _convert_amount(rec.get('amount'), rec.get('currency'), acct_currency,
+                           rec.get('rates'), currency_rates)
+    if conv is None:
+        return None, 'rate-unavailable'
+    return Decimal(conv['accountAmount']), conv.get('rateSource')
+
+
+# --------------------------------------------------------------------------- batch edit
+
+def _append_note_text(existing_remark: str | None, append_text: str) -> str:
+    raw = existing_remark or ''
+    marker = _marker_prefix(raw)
+    if marker:
+        body = raw[len(marker):]
+        if body.startswith('\n'):
+            body = body[1:]
+        new_body = f'{body}\n{append_text}' if body else append_text
+        out = f'{marker}\n{new_body}'
+    else:
+        out = f'{raw}\n{append_text}' if raw else append_text
+    if len(out) > 2000:
+        raise IcostError('INVALID_NOTE', 'Resulting remark would exceed 2000 characters')
+    return out
+
+
+def plan_edit(options, ctx):
+    source_label, records = _resolve_batch_targets(options, ctx, action='edit')
+
+    cat_sel = getattr(options, 'category', None)
+    append_note = getattr(options, 'append_note', None)
+    raw_tags = getattr(options, 'tags', None)
+    add_tag = getattr(options, 'add_tag', None)
+    remove_tag = getattr(options, 'remove_tag', None)
+    clear_tags = bool(getattr(options, 'clear_tags', False))
+    no_count = bool(getattr(options, 'no_count', False))
+    count = bool(getattr(options, 'count', False))
+    no_budget = bool(getattr(options, 'no_budget', False))
+    budget = bool(getattr(options, 'budget', False))
+
+    has_tag_opt = any([raw_tags is not None, bool(add_tag), bool(remove_tag), clear_tags])
+    if not any([cat_sel is not None, append_note is not None, has_tag_opt,
+                no_count, count, no_budget, budget]):
+        raise IcostError('INVALID_ARGUMENTS',
+                         'batch edit requires at least one mutation (--category, --append-note, tags, or marks)')
+    if no_count and count:
+        raise IcostError('INVALID_ARGUMENTS', '--no-count and --count are mutually exclusive')
+    if no_budget and budget:
+        raise IcostError('INVALID_ARGUMENTS', '--no-budget and --budget are mutually exclusive')
+    if append_note is not None:
+        if not isinstance(append_note, str) or not append_note or len(append_note) > 500 or '\0' in append_note:
+            raise IcostError('INVALID_NOTE', '--append-note must be 1..500 characters without NUL')
+
+    target_cat = None
+    if cat_sel is not None:
+        book_ids = {r.get('bookId') for r in records}
+        types = {r.get('type') for r in records}
+        if len(book_ids) != 1 or len(types) != 1:
+            raise IcostError('BATCH_HETEROGENEOUS_RECORDS',
+                             '--category requires all target records to belong to the same book and type (0 or 1)')
+        bid = next(iter(book_ids))
+        rtype = next(iter(types))
+        candidates = [c for c in ctx.get('categories', []) if c.get('bookId') == bid and c.get('type') == rtype]
+        target_cat = resolve(active_categories(candidates), cat_sel)
+
+    now = now_ms()
+    ops = []
+    changes = []
+    warnings = []
+    before_items = []
+    after_items = []
+    skipped_unchanged = []
+    expect_records = {}
+
+    tag_opts = SimpleNamespace(
+        tags=raw_tags, add_tag=add_tag, remove_tag=remove_tag,
+        remove_tag_key=None, clear_tags=clear_tags,
+    )
+
+    for rec in records:
+        before_proj = project_record(rec, ctx)
+        sets = {}
+        after_rec = dict(rec)
+
+        if target_cat is not None:
+            if (rec.get('categoryId') != target_cat['id'] or
+                    rec.get('categoryIconTitle') != target_cat.get('title') or
+                    rec.get('categoryIconName') != target_cat.get('iconName')):
+                sets['typePkey'] = target_cat['id']
+                sets['typeIconTitle'] = target_cat.get('title')
+                sets['typeIconName'] = target_cat.get('iconName')
+                after_rec['categoryId'] = target_cat['id']
+                after_rec['categoryIconTitle'] = target_cat.get('title')
+                after_rec['categoryIconName'] = target_cat.get('iconName')
+
+        if append_note is not None:
+            new_remark = _append_note_text(rec.get('remark'), append_note)
+            if new_remark != (rec.get('remark') or ''):
+                sets['remark'] = new_remark
+                after_rec['remark'] = new_remark
+
+        if has_tag_opt:
+            tag_warnings: list[str] = []
+            new_tag_keys = _apply_tags_edit(tag_opts, rec, ctx, tag_warnings)
+            for w in tag_warnings:
+                if w not in warnings:
+                    warnings.append(w)
+            if new_tag_keys != rec.get('tagKeys'):
+                sets['tagKeys'] = new_tag_keys
+                after_rec['tagKeys'] = new_tag_keys
+
+        if no_count or count:
+            new_nc = bool(no_count)
+            if bool(rec.get('noCount')) != new_nc:
+                sets['isNotCountOutcome'] = new_nc
+                after_rec['noCount'] = new_nc
+
+        if no_budget or budget:
+            new_nb = bool(no_budget)
+            if bool(rec.get('noBudget')) != new_nb:
+                sets['isNoCountBudget'] = new_nb
+                after_rec['noBudget'] = new_nb
+
+        if not sets:
+            skipped_unchanged.append(rec['id'])
+            continue
+
+        sets['modifyTp'] = now
+        sets['syncStatus'] = 0
+        ops.append(tx_update('ICRecordModel', rec['id'], _record_lock_fields(rec), sets))
+
+        after_proj = project_record(after_rec, ctx)
+        after_proj['modifyTp'] = now
+        after_proj['syncStatus'] = 0
+        before_items.append(before_proj)
+        after_items.append(after_proj)
+        expect_records[rec['id']] = after_proj
+        changes.append({
+            'recordId': rec['id'],
+            'fields': sorted(k for k in sets if k not in ('modifyTp', 'syncStatus')),
+        })
+
+    if not ops:
+        raise IcostError('NO_CHANGE', 'Nothing would change: all matched records already satisfy the requested values')
+
+    warnings.append(f'Batch edit updates {len(ops)} simple record(s) atomically in one Realm tx')
+    before = {'source': source_label, 'targetCount': len(records), 'records': before_items}
+    after = {
+        'source': source_label, 'modifiedCount': len(ops),
+        'skippedUnchangedCount': len(skipped_unchanged),
+        'skippedUnchangedIds': skipped_unchanged,
+        'records': after_items,
+    }
+    payload = {
+        'kind': 'batch-edit', 'source': source_label,
+        'before': [{'id': b['id'], 'categoryId': b['categoryId'], 'remark': b['remark'],
+                    'tagKeys': b['tagKeys'], 'noCount': b['noCount'], 'noBudget': b['noBudget'],
+                    'modifyTp': b['modifyTp']} for b in before_items],
+        'after': [{'id': a['id'], 'categoryId': a['categoryId'], 'remark': a['remark'],
+                   'tagKeys': a['tagKeys'], 'noCount': a['noCount'], 'noBudget': a['noBudget']} for a in after_items],
+    }
+    target_id = getattr(options, 'batch_id', None) or records[0]['id']
+    return {
+        'kind': 'batch-edit', 'targetId': target_id,
+        'target': {'type': 'batch', 'id': target_id, 'source': source_label, 'modifiedCount': len(ops)},
+        'planHash': _plan_hash(payload),
+        'before': before, 'after': after, 'changes': changes, 'warnings': warnings,
+        'writer': {'op': 'tx', 'ops': ops},
+        'readbackRequest': {'recordIds': list(expect_records.keys())},
+        'expectRecords': expect_records,
+    }
+
+
+def plan(kind, options, ctx):
+    if kind == 'batch-rollback':
+        return plan_rollback(options, ctx)
+    if kind == 'batch-edit':
+        return plan_edit(options, ctx)
+    raise IcostError('INTERNAL_ERROR', f'Unknown batch kind {kind}')
+
+
+def verify(plan_obj, data):
+    rec_map = data.get('recordMap') or {}
+    diffs = []
+    if plan_obj['kind'] == 'batch-rollback':
+        for rid, exp in plan_obj['expectRecords'].items():
+            rec = rec_map.get(rid)
+            if rec is None:
+                diffs.append({'field': f'{rid}', 'expected': 'present', 'actual': None})
+                continue
+            if rec.get('status') != exp['status']:
+                diffs.append({'field': f'{rid}.status', 'expected': exp['status'], 'actual': rec.get('status')})
+            if rec.get('syncStatus') != exp['syncStatus']:
+                diffs.append({'field': f'{rid}.syncStatus', 'expected': exp['syncStatus'], 'actual': rec.get('syncStatus')})
+            if float(rec.get('modifyTp') or 0) != float(exp['modifyTp']):
+                diffs.append({'field': f'{rid}.modifyTp', 'expected': exp['modifyTp'], 'actual': rec.get('modifyTp')})
+        accts_by_id = {a['id']: a for a in data.get('accounts', [])}
+        for aid, wanted in plan_obj.get('expectAccountPrices', {}).items():
+            got = (accts_by_id.get(aid) or {}).get('rawPrice')
+            if got != wanted:
+                diffs.append({'field': f'account:{aid}.rawPrice', 'expected': wanted, 'actual': got})
+        return not diffs, {'records': rec_map, 'accounts': {aid: accts_by_id.get(aid) for aid in plan_obj.get('expectAccountPrices', {})}}, diffs
+
+    # batch-edit
+    for rid, exp in plan_obj['expectRecords'].items():
+        rec = rec_map.get(rid)
+        if rec is None:
+            diffs.append({'field': rid, 'expected': 'present', 'actual': None})
+            continue
+        actual = project_record(rec, data)
+        for field in ('categoryId', 'categoryIconTitle', 'categoryIconName', 'remark',
+                      'tagKeys', 'noCount', 'noBudget', 'syncStatus'):
+            if field in ('categoryId', 'tagKeys'):
+                if (actual.get(field) or None) != (exp.get(field) or None):
+                    diffs.append({'field': f'{rid}.{field}', 'expected': exp.get(field), 'actual': actual.get(field)})
+            elif actual.get(field) != exp.get(field):
+                diffs.append({'field': f'{rid}.{field}', 'expected': exp.get(field), 'actual': actual.get(field)})
+        if float(actual.get('modifyTp') or 0) != float(exp['modifyTp']):
+            diffs.append({'field': f'{rid}.modifyTp', 'expected': exp['modifyTp'], 'actual': actual.get('modifyTp')})
+    return not diffs, {'records': rec_map}, diffs

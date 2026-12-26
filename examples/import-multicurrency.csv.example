@@ -1,0 +1,4 @@
+type,book,category,amount,currency,account,from_account,to_account,date,note,request_id
+expense,账本ID,支出分类ID,12.34,USD,,,,2026-11-03,示例美元支出,demo_source_usd_expense_001
+income,账本ID,收入分类ID,100,JPY,,,,2026-11-03,示例日元收入,demo_source_jpy_income_001
+transfer,账本ID,,50.00,HKD,,港币转出账户ID,港币转入账户ID,2026-11-03,示例港币同币转账,demo_source_hkd_transfer_001
