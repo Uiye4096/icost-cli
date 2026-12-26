@@ -1,10 +1,10 @@
 #!/bin/sh
 # Download the prebuilt local native write engine (macOS ARM64) from a GitHub Release.
-# Usage: scripts/install-writer.sh [--tag v1.0.4] [--dest bin/icost-realm-writer] [--sha256 HEX] [--force]
+# Usage: scripts/install-writer.sh [--tag v1.0.5] [--dest bin/icost-realm-writer] [--sha256 HEX] [--force]
 set -eu
 
 REPO="${ICOST_REPO:-Uiye4096/icost-cli}"
-TAG="v1.0.4"
+TAG="v1.0.5"
 DEST="bin/icost-realm-writer"
 SHA256=""
 FORCE=0
@@ -18,7 +18,7 @@ Download the prebuilt `icost-realm-writer` binary from a GitHub Release and
 install it to bin/icost-realm-writer (chmod +x).
 
 Options:
-  --tag <tag>       Release tag to download (default: v1.0.4)
+  --tag <tag>       Release tag to download (default: v1.0.5)
   --dest <path>     Destination path (default: bin/icost-realm-writer)
   --sha256 <hex>    Expected SHA-256 of the asset; abort on mismatch
   --force           Overwrite an existing destination file

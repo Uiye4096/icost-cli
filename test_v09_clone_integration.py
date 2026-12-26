@@ -68,6 +68,17 @@ class V09CloneIntegration(unittest.TestCase):
             raise unittest.SkipTest(f'Realm writer binary is missing: {WRITER}')
         icost_reader.app_version()
         cls.source = source
+        # The protected test book is identified by its unique active title; its
+        # stable pKey can differ between ledger snapshots (e.g. recreated books).
+        cls.test_book = TEST_BOOK
+        try:
+            books = icost_reader.capture({'action': 'books'}, source=source)['data']['items']
+            matches = [b for b in books if b.get('title') == 'Agent CLI 测试'
+                       and b.get('status') == 0 and not b.get('archived')]
+            if len(matches) == 1:
+                cls.test_book = matches[0]['id']
+        except Exception:
+            pass
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix='icost-v09-clone-')
@@ -151,7 +162,7 @@ class V09CloneIntegration(unittest.TestCase):
         pre_ts = dt.datetime(2026, 12, 20, 10, 0, tzinfo=TIMEZONE).timestamp() * 1000
         anc_ts = dt.datetime(2026, 12, 25, 10, 0, tzinfo=TIMEZONE).timestamp() * 1000
         post_ts = dt.datetime(2026, 12, 28, 10, 0, tzinfo=TIMEZONE).timestamp() * 1000
-        cat_pk = f'{TEST_BOOK}0food'
+        cat_pk = f'{self.test_book}0food'
 
         def exp_lines(pk, amt, ts, note):
             return [
@@ -160,7 +171,7 @@ class V09CloneIntegration(unittest.TestCase):
                 f'set double timestamp {ts}', 'set int type 0', 'set int transferType 0',
                 f'set string price {b64(amt)}', 'set string currency Q05Z',
                 f'set string rates {b64("{\"CNY\":{\"CNY\":1}}")}',
-                f'set string mutipleBookPkey {b64(TEST_BOOK)}',
+                f'set string mutipleBookPkey {b64(self.test_book)}',
                 f'set string typePkey {b64(cat_pk)}',
                 f'set string typeIconTitle {b64("餐饮")}',
                 f'set string typeIconName {b64("餐饮")}',
@@ -223,18 +234,18 @@ Realm.shutdown();
                                 '--currency', 'CNY', '--type', 'cash', '--balance', '0'], 'aux2')
         aux2_id = aux2['data']['target']['id']
 
-        # 3. Budget CRUD on TEST_BOOK
+        # 3. Budget CRUD on the protected test book
         before_bg = self.dump()
-        _, bg1 = self.confirm(['budget', 'set', '--book', TEST_BOOK, '--type', 'month',
+        _, bg1 = self.confirm(['budget', 'set', '--book', self.test_book, '--type', 'month',
                                '--year', '2026', '--month', '12', '--total', '1000',
                                '--category', '餐饮=600', '--exclude-category', '交通', '--default'], 'budget-create')
         bg_id = bg1['data']['after']['id']
         after_bg1 = self.dump()
         self.assertOnlyChanged(before_bg, after_bg1, {'class_ICBudgetModel': {('pKey', bg_id)}}, 'budget-create')
-        code, blist = self.cli(['budget', 'list', '--book', TEST_BOOK])
+        code, blist = self.cli(['budget', 'list', '--book', self.test_book])
         self.assertEqual(code, 0)
         self.assertTrue(any(b['id'] == bg_id and b['totalBudget'] == '1000' for b in blist['data']['items']))
-        self.confirm(['budget', 'set', '--book', TEST_BOOK, '--type', 'month',
+        self.confirm(['budget', 'set', '--book', self.test_book, '--type', 'month',
                       '--year', '2026', '--month', '12', '--total', '1500', '--category', '餐饮=800'], 'budget-edit')
         self.confirm(['budget', 'delete', bg_id], 'budget-delete')
         after_bg_del = self.dump()
@@ -269,7 +280,7 @@ Realm.shutdown();
             f'set double timestamp {pre_ts}', 'set int type 3', 'set int transferType 0',
             f'set string price {b64("20")}', 'set string currency Q05Z',
             f'set string rates {b64("{\"CNY\":{\"CNY\":1}}")}',
-            f'set string mutipleBookPkey {b64(TEST_BOOK)}',
+            f'set string mutipleBookPkey {b64(self.test_book)}',
             'set null typePkey', f'set string typeIconTitle {b64("转账")}', f'set string typeIconName {b64("转账")}',
             'set null accountID', f'set string fromAccountID {b64(aux1_id)}', f'set string toAccountID {b64(aux2_id)}',
             f'set string remark {b64("pre-anchor-xfer")}',
@@ -299,7 +310,7 @@ Realm.shutdown();
             f'set double timestamp {post_ts}', 'set int type 3', 'set int transferType 0',
             f'set string price {b64("30")}', 'set string currency Q05Z',
             f'set string rates {b64("{\"CNY\":{\"CNY\":1}}")}',
-            f'set string mutipleBookPkey {b64(TEST_BOOK)}',
+            f'set string mutipleBookPkey {b64(self.test_book)}',
             'set null typePkey', f'set string typeIconTitle {b64("转账")}', f'set string typeIconName {b64("转账")}',
             'set null accountID', f'set string fromAccountID {b64(aux1_id)}', f'set string toAccountID {b64(aux2_id)}',
             f'set string remark {b64("post-anchor-xfer")}',
@@ -466,12 +477,51 @@ Realm.shutdown();
         self.assertEqual((code, err['code']), (1, 'PLAN_HASH_REQUIRED'))
         self.assertEqual(sha256(self.realm), before_neg)
 
+        def _simple_plain_raw(r):
+            if r.get('type') != 0 or r.get('currency') != 'CNY':
+                return False
+            if r.get('toAccountID') not in (None, ''):
+                return False
+            fa = r.get('fromAccountID') or None
+            aid = r.get('accountID') or None
+            if fa is not None and aid is not None and fa != aid:
+                return False
+            for field in ('claimId', 'realClaimPrice', 'refundPrice', 'refundRelatedPkey', 'feePrice',
+                          'feeRelatedPkey', 'discountRelatedPkey', 'installmentPKey',
+                          'originalInstallmentPKey', 'combinationRelatedPkey', 'extraPrice',
+                          'autoAccountKey', 'feeInAssetPkey', 'discountInAssetPkey'):
+                if r.get(field) not in (None, ''):
+                    return False
+            if r.get('claimStatusType') not in (0, None):
+                return False
+            if r.get('refundStatusType') not in (0, None):
+                return False
+            if r.get('transferType') not in (0, None):
+                return False
+            if r.get('isCustomClaim') is True or r.get('isOriginInstallment') is True \
+                    or r.get('isNotCountAsset') is True or r.get('isAutoRecord') is True:
+                return False
+            if r.get('combinationFlag') not in (0, None) or r.get('assetUpdateType') not in (0, None):
+                return False
+            dp = r.get('discountPrice')
+            if dp not in (None, '') and float(dp) != 0:
+                return False
+            return True
+
         # 9. v1.0.4: --strip-marker via batch edit --ids-file (with plain skip) and record edit
-        sm_ids = [plain_pair[0]['pKey'], plain_pair[1]['pKey']]
+        state9 = self.dump()
+        sm_rows = [r for r in state9['class_ICRecordModel']
+                   if r.get('status') in (0, 1) and r['pKey'] != plain_exp['pKey']
+                   and r['pKey'] not in (plain_pair[0]['pKey'], plain_pair[1]['pKey'])
+                   and _simple_plain_raw(r)][:2]
+        self.assertEqual(len(sm_rows), 2)
+        sm_ids = [r['pKey'] for r in sm_rows]
         self._writer_tx([
             f'update ICRecordModel {sm_ids[0]}',
+            f'expect string price {b64(sm_rows[0]["price"])}',
             f'set string remark {b64("icost-cli:v104_clone_01" + chr(10) + "克隆正文一")}',
             f'update ICRecordModel {sm_ids[1]}',
+            f'expect string price {b64(sm_rows[1]["price"])}',
             f'set string remark {b64("无前缀保持不变")}',
         ])
         ids_file = self.root / 'sm_ids.txt'
@@ -483,6 +533,74 @@ Realm.shutdown();
         self.assertEqual(by_pk[sm_ids[0]]['remark'], '克隆正文一')
         self.assertEqual(by_pk[sm_ids[1]]['remark'], '无前缀保持不变')
         self.assertReconciled('after strip-marker')
+
+        # 10. v1.0.5: cross-book migration via batch edit --ids-file --book --category (60 records, one tx)
+        state = self.dump()
+        touched_pks = {plain_exp['pKey'], plain_pair[0]['pKey'], plain_pair[1]['pKey'],
+                       pre_xfer, post_xfer, *sm_ids}
+        move_recs = [r for r in state['class_ICRecordModel']
+                     if r.get('status') in (0, 1) and r['pKey'] not in touched_pks and _simple_plain_raw(r)][:60]
+        self.assertEqual(len(move_recs), 60)
+        target_cat = next(c for c in state['class_ICRecordTypeModelV2']
+                          if c.get('bookId') == bk_id and c.get('type') == 0
+                          and c.get('status') == 0 and not c.get('isDeleted')
+                          and c.get('title') == '交通')
+        move_ids = [r['pKey'] for r in move_recs]
+        move_file = self.root / 'v105_move_ids.txt'
+        move_file.write_text('\n'.join(move_ids) + '\n', encoding='utf-8')
+
+        before_move = self.dump()
+        before_move_sha = sha256(self.realm)
+        # Moving without --category is refused when the source category does not belong to the target book
+        code, err = self.cli(['batch', 'edit', '--ids', move_ids[0], '--book', bk_id])
+        self.assertEqual((code, err['code']), (1, 'BOOK_CATEGORY_MISMATCH'))
+        self.assertEqual(sha256(self.realm), before_move_sha)
+
+        _, mv = self.confirm(['batch', 'edit', '--ids-file', str(move_file), '--book', bk_id,
+                              '--category', '交通'], 'v105-batch-move')
+        self.assertEqual(mv['data']['after']['modifiedCount'], 60)
+        after_move = self.dump()
+        # Only the 60 record rows changed; every account row is byte-identical
+        self.assertOnlyChanged(before_move, after_move, {
+            'class_ICRecordModel': {('pKey', rid) for rid in move_ids}}, 'v105-batch-move')
+        by_pk = {r['pKey']: r for r in after_move['class_ICRecordModel']}
+        for rid in move_ids:
+            row = by_pk[rid]
+            self.assertEqual(row['mutipleBookPkey'], bk_id)
+            self.assertEqual(row['typePkey'], target_cat['pKey'])
+            self.assertEqual(row['typeIconTitle'], target_cat['title'])
+            self.assertEqual(row['typeIconName'], target_cat['imageName'])
+        self.assertReconciled('after v105 batch move')
+
+        # Guardrail: an anchor (type=2) in the ids file is rejected with 0 bytes changed
+        anchor = next(r for r in after_move['class_ICRecordModel']
+                      if r.get('type') == 2 and r.get('status') in (0, 1))
+        guard_file = self.root / 'v105_guard_ids.txt'
+        guard_file.write_text(anchor['pKey'] + '\n', encoding='utf-8')
+        guard_sha = sha256(self.realm)
+        code, err = self.cli(['batch', 'edit', '--ids-file', str(guard_file), '--book', bk_id,
+                              '--category', '交通'])
+        self.assertEqual((code, err['code']), (1, 'BATCH_UNSUPPORTED_RECORD'))
+        self.assertEqual(sha256(self.realm), guard_sha)
+
+        # Move one record into the built-in default book (mutipleBookPkey stored as null)
+        default_cats = [c for c in after_move['class_ICRecordTypeModelV2']
+                        if c.get('bookId') in (None, '') and c.get('type') == 0
+                        and c.get('status') in (0, 1) and not c.get('isDeleted')
+                        and not c.get('isArchived')]
+        title_counts = {}
+        for cat in default_cats:
+            title_counts[cat['title']] = title_counts.get(cat['title'], 0) + 1
+        def_cat = next(c for c in default_cats if title_counts[c['title']] == 1)
+        rec_to_default = move_recs[0]['pKey']
+        self.confirm(['batch', 'edit', '--ids', rec_to_default, '--book', 'default',
+                      '--category', def_cat['title']], 'v105-move-default')
+        row = next(r for r in self.dump()['class_ICRecordModel'] if r['pKey'] == rec_to_default)
+        self.assertIsNone(row['mutipleBookPkey'])
+        self.assertEqual(row['typePkey'], def_cat['pKey'])
+        self.assertEqual(row['typeIconTitle'], def_cat['title'])
+        self.assertEqual(row['typeIconName'], def_cat['imageName'])
+        self.assertReconciled('after v105 move default')
 
 
 if __name__ == '__main__':

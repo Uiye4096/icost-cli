@@ -1,6 +1,6 @@
-# icost-cli v1.0.4
+# icost-cli v1.0.5
 
-本机记账 CLI：完整覆盖 iCost 4.7.0 全部 25 张 Realm 业务/系统表（见 [25 表覆盖矩阵](docs/V10_COMPLETE_COVERAGE.md)）。当前为 **v1.0.4**：在 `v1.0.3` 基础上，为 `record edit` / `transfer edit` / `batch edit` 新增显式 `--strip-marker` 开关（默认仍保留 `icost-cli:` 幂等前缀，向后兼容），并为 `batch edit` 新增 `--ids-file` 与 `--strip-marker` 下的 `5000` 条单事务上限（大幅减少大批量清洗时的全量备份开销）；版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+本机记账 CLI：完整覆盖 iCost 4.7.0 全部 25 张 Realm 业务/系统表（见 [25 表覆盖矩阵](docs/V10_COMPLETE_COVERAGE.md)）。当前为 **v1.0.5**：在 `v1.0.4` 基础上，为 `batch edit` 新增 `--book` 跨账本迁移（`mutipleBookPkey`），支持按目标账本解析 `--category` 并同步刷新记录的分类图标快照 `typeIconTitle` / `typeIconName`；`--ids-file` 配合 `--book` 时将单事务上限提至 `5000` 条，并沿用 `ensure_simple_record`、账户账本范围（`preferBookKey`）与保护测试账本护栏；版本号遵循 [Semantic Versioning 2.0.0](https://semver.org/)，完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## Requirements / 前提条件
 
@@ -73,15 +73,15 @@ ICOST_CLONE_REALM=/path/to/clone/Data/Library/'Application Support'/default.real
 **方式 A：一键下载 GitHub Release 预编译二进制（推荐）**
 
 ```sh
-./scripts/install-writer.sh          # 下载 v1.0.4 Release 资产到 bin/icost-realm-writer 并 chmod +x
+./scripts/install-writer.sh          # 下载 v1.0.5 Release 资产到 bin/icost-realm-writer 并 chmod +x
 # 或手动下载：
 curl -fL -o bin/icost-realm-writer \
-  https://github.com/Uiye4096/icost-cli/releases/download/v1.0.4/icost-realm-writer-macos-arm64
+  https://github.com/Uiye4096/icost-cli/releases/download/v1.0.5/icost-realm-writer-macos-arm64
 chmod +x bin/icost-realm-writer
 ./bin/icost doctor --json            # 确认 doctor 正常（可读性与写策略）；写命令 dry-run 会报告 writer 可用性
 ```
 
-`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.4`）、`--dest <path>`（默认 `bin/icost-realm-writer`）与 `--sha256 <hex>`（可选校验下载文件）。若对应 Release 尚未上传该附件，脚本会失败并提示改用方式 B。
+`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.5`）、`--dest <path>`（默认 `bin/icost-realm-writer`）与 `--sha256 <hex>`（可选校验下载文件）。若对应 Release 尚未上传该附件，脚本会失败并提示改用方式 B。
 
 **方式 B：从源码本地编译**
 
@@ -334,10 +334,13 @@ export REALM_CORE_BUILD=/path/to/realm-core-13.22.0/build
 ./bin/icost book archive '<账本>' --dry-run --json
 ./bin/icost book unarchive '<账本>' --dry-run --json
 
-# 按批次安全回滚与批量编辑（单事务 tx，最多 50 条简单 type=0/1 记录，--confirm 必带 --plan-hash）
+# 按批次安全回滚与批量编辑（单事务 tx；常规上限 50 条简单 type=0/1 记录，--confirm 必带 --plan-hash；
+# --ids-file 配合 --book 跨账本迁移或 --strip-marker 时单事务上限提升至 5000 条）
 ./bin/icost batch rollback '<batch-id>' --dry-run --json
 ./bin/icost batch edit --batch-id '<batch-id>' --category '交通' --append-note '已复核' --add-tag '差旅' --dry-run --json
 ./bin/icost batch edit --ids '<ID1,ID2>' --no-count --dry-run --json
+./bin/icost batch edit --ids-file ids.txt --book '日常' --category '三餐' --dry-run --json   # 跨账本迁移并解析目标账本分类
+./bin/icost batch edit --ids-file ids.txt --strip-marker --dry-run --json                    # 大批量剥离 icost-cli: 幂等前缀
 ```
 
 ## 组合单、周期记账、消费分期、模板、图片与 25 表系统只读

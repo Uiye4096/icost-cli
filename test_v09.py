@@ -101,7 +101,7 @@ class V09Fixture:
              'customIconUrl': None, 'index': 0, 'isDefault': 1, 'timestamp': 0.0, 'modifyTp': 0.0, 'syncStatus': 1},
             {'id': CAT_TEST_SUB, 'title': '三餐', 'bookId': BOOK_TEST, 'type': 0, 'level': 1,
              'parentId': CAT_TEST, 'status': 0, 'deleted': False, 'archived': False,
-             'iconName': 'food_17', 'imageName': 'food_17', 'iconStyle': 0, 'iconColorHex': None,
+             'iconName': 'test_food_17', 'imageName': 'test_food_17', 'iconStyle': 0, 'iconColorHex': None,
              'customIconUrl': None, 'index': 0, 'isDefault': 1, 'timestamp': 0.0, 'modifyTp': 0.0, 'syncStatus': 1},
         ]
         self.accounts = [
@@ -894,6 +894,200 @@ class V09Tests(unittest.TestCase):
                                     '--strip-marker', '--append-note', '补充'])
         self.assertEqual(app_conf['data']['after']['modifiedCount'], 1)
         self.assertEqual(next(r for r in self.fixture.records if r['id'] == 'SM-APP')['remark'], '原正文\n补充')
+
+    def test_batch_edit_book_migration_and_guards(self):
+        # Built-in default book + its own categories (bookId None/""), matching real layout.
+        self.fixture.books.insert(0, {
+            'id': 'default', 'name': 'default', 'title': '主默认账本',
+            'status': 0, 'archived': False, 'currency': None, 'type': 0,
+            'iconName': None, 'iconColorHex': None, 'customIconUrl': None, 'iconStyle': 0,
+            'isDefault': True, 'isBuiltinDefault': True, 'modifyTp': 0.0, 'syncStatus': 1, 'timestamp': 0.0,
+        })
+        self.fixture.books.append({
+            'id': '0E5A0000-0000-4000-8000-000000000099', 'title': '归档账本', 'status': 0,
+            'archived': True, 'currency': 'CNY', 'type': 0, 'iconName': 'icon_58',
+            'iconColorHex': '#FAC74E', 'customIconUrl': None, 'iconStyle': 0,
+            'isDefault': False, 'isBuiltinDefault': False, 'modifyTp': 0.0, 'syncStatus': 1, 'timestamp': 0.0,
+        })
+        self.fixture.categories.extend([
+            {'id': '0food', 'title': '餐饮', 'bookId': '', 'type': 0, 'level': 0,
+             'parentId': None, 'status': 1, 'deleted': False, 'archived': False,
+             'iconName': 'food_1', 'imageName': 'food_1', 'iconStyle': 0, 'iconColorHex': None,
+             'customIconUrl': None, 'index': 0, 'isDefault': 1, 'timestamp': 0.0, 'modifyTp': 0.0, 'syncStatus': 1},
+            {'id': 'def-coffee', 'title': '咖啡', 'bookId': None, 'type': 0, 'level': 1,
+             'parentId': '0food', 'status': 0, 'deleted': False, 'archived': False,
+             'iconName': 'coffee_1', 'imageName': 'coffee_1', 'iconStyle': 0, 'iconColorHex': None,
+             'customIconUrl': None, 'index': 1, 'isDefault': 1, 'timestamp': 0.0, 'modifyTp': 0.0, 'syncStatus': 1},
+            {'id': 'def-inc', 'title': '意外收入', 'bookId': None, 'type': 1, 'level': 0,
+             'parentId': None, 'status': 0, 'deleted': False, 'archived': False,
+             'iconName': 'inc_1', 'imageName': 'inc_1', 'iconStyle': 0, 'iconColorHex': None,
+             'customIconUrl': None, 'index': 0, 'isDefault': 1, 'timestamp': 0.0, 'modifyTp': 0.0, 'syncStatus': 1},
+        ])
+        self.fixture.records.extend([
+            _rec('D-NULL', bookId=None, categoryId='0food', categoryIconTitle='Food',
+                 categoryIconName='color_icon_28', accountId=ACCT_TEST),
+            _rec('D-EMPTY', bookId='', categoryId='0food', categoryIconTitle='Food',
+                 categoryIconName='color_icon_28', accountId=ACCT_TEST),
+            _rec('D-NONE-CAT', bookId=None, categoryId=None, categoryIconTitle=None,
+                 categoryIconName=None, accountId=ACCT_TEST),
+            _rec('MOVE-1', bookId=BOOK_DAILY, categoryId=CAT_FOOD, categoryIconTitle='餐饮',
+                 categoryIconName='food_1', accountId=None),
+            _rec('MOVE-2', bookId=BOOK_DAILY, categoryId=CAT_MEAL, categoryIconTitle='三餐',
+                 categoryIconName='food_17', accountId=ACCT_TEST),
+            _rec('ALREADY', bookId=BOOK_DAILY, categoryId=CAT_MEAL, categoryIconTitle='三餐',
+                 categoryIconName='food_17', accountId=ACCT_TEST),
+            _rec('IN-TARGET-MISMATCH', bookId=BOOK_TEST, categoryId=CAT_MEAL, categoryIconTitle='三餐',
+                 categoryIconName='food_17', accountId=None),
+            _rec('MIX-INC', type=1, bookId=None, categoryId='def-inc', categoryIconTitle='意外收入',
+                 categoryIconName='inc_1', accountId=ACCT_TEST),
+            _rec('CLAIM-OK', bookId=None, categoryId='0food', categoryIconTitle='Food',
+                 categoryIconName='color_icon_28', accountId=ACCT_TEST,
+                 financialContext={'claimId': 'CLAIM-STANDALONE', 'claimStatusType': 0}),
+        ])
+
+        # 1. Move default-book records (null and "" storage) into 日常; category resolves in target book
+        #    and record icon snapshot triple is refreshed; account balance untouched.
+        before_price = self.fixture.accounts[0]['rawPrice']
+        code, dry = self.cli(['batch', 'edit', '--ids', 'D-NULL,D-EMPTY', '--book', '日常', '--category', '三餐'])
+        self.assertEqual(code, 0, dry)
+        self.assertEqual(dry['status'], 'dry-run')
+        self.assertEqual(dry['data']['after']['modifiedCount'], 2)
+        self.assertTrue(any('Moving 2 record(s)' in w for w in dry['data']['warnings']))
+        for item in dry['data']['after']['records']:
+            self.assertEqual(item['bookId'], BOOK_DAILY)
+            self.assertEqual(item['categoryId'], CAT_MEAL)
+            self.assertEqual(item['categoryIconTitle'], '三餐')
+            self.assertEqual(item['categoryIconName'], 'food_17')
+        _, conf = self.confirm(['batch', 'edit', '--ids', 'D-NULL,D-EMPTY', '--book', '日常', '--category', '三餐'])
+        self.assertEqual(conf['data']['after']['modifiedCount'], 2)
+        rec_map = {r['id']: r for r in self.fixture.records}
+        for rid in ('D-NULL', 'D-EMPTY'):
+            self.assertEqual(rec_map[rid]['bookId'], BOOK_DAILY)
+            self.assertEqual(rec_map[rid]['categoryId'], CAT_MEAL)
+            self.assertEqual(rec_map[rid]['categoryIconTitle'], '三餐')
+            self.assertEqual(rec_map[rid]['categoryIconName'], 'food_17')
+            self.assertEqual(rec_map[rid]['syncStatus'], 0)
+        self.assertEqual(self.fixture.accounts[0]['rawPrice'], before_price)
+
+        # 2. Title collision: --category 三餐 resolves in target book (BOOK_TEST), not source book
+        _, conf2 = self.confirm(['batch', 'edit', '--ids', 'MOVE-1', '--book', 'Agent CLI 测试',
+                                 '--category', '三餐'])
+        rec_map = {r['id']: r for r in self.fixture.records}
+        self.assertEqual(rec_map['MOVE-1']['bookId'], BOOK_TEST)
+        self.assertEqual(rec_map['MOVE-1']['categoryId'], CAT_TEST_SUB)
+        self.assertEqual(rec_map['MOVE-1']['categoryIconTitle'], '三餐')
+        self.assertEqual(rec_map['MOVE-1']['categoryIconName'], 'test_food_17')
+
+        # 3. Move back to built-in default book: mutipleBookPkey stored as null
+        _, conf3 = self.confirm(['batch', 'edit', '--ids', 'MOVE-2', '--book', 'default',
+                                 '--category', '咖啡'])
+        rec_map = {r['id']: r for r in self.fixture.records}
+        self.assertIsNone(rec_map['MOVE-2']['bookId'])
+        self.assertEqual(rec_map['MOVE-2']['categoryId'], 'def-coffee')
+        self.assertEqual(rec_map['MOVE-2']['categoryIconTitle'], '咖啡')
+        self.assertEqual(rec_map['MOVE-2']['categoryIconName'], 'coffee_1')
+
+        # 4. Moving without --category is rejected unless the existing category already belongs to target
+        code, err = self.cli(['batch', 'edit', '--ids', 'D-NONE-CAT', '--book', '日常'])
+        self.assertEqual((code, err['code']), (1, 'BOOK_CATEGORY_MISMATCH'))
+        # Passing --category supplies the missing category in the target book
+        _, none_cat_conf = self.confirm(['batch', 'edit', '--ids', 'D-NONE-CAT', '--book', '日常',
+                                         '--category', '三餐'])
+        rec_map = {r['id']: r for r in self.fixture.records}
+        self.assertEqual(rec_map['D-NONE-CAT']['bookId'], BOOK_DAILY)
+        self.assertEqual(rec_map['D-NONE-CAT']['categoryId'], CAT_MEAL)
+        self.assertEqual(rec_map['D-NONE-CAT']['categoryIconTitle'], '三餐')
+        self.assertEqual(rec_map['D-NONE-CAT']['categoryIconName'], 'food_17')
+        code, err = self.cli(['batch', 'edit', '--ids', 'MOVE-1', '--book', '日常'])
+        self.assertEqual((code, err['code']), (1, 'BOOK_CATEGORY_MISMATCH'))
+        # Record whose category already belongs to 日常 but bookId points elsewhere: --book only repairs bookId
+        _, fix = self.confirm(['batch', 'edit', '--ids', 'IN-TARGET-MISMATCH', '--book', '日常'])
+        rec_map = {r['id']: r for r in self.fixture.records}
+        self.assertEqual(rec_map['IN-TARGET-MISMATCH']['bookId'], BOOK_DAILY)
+        self.assertEqual(rec_map['IN-TARGET-MISMATCH']['categoryId'], CAT_MEAL)
+        # Already in target with same category: NO_CHANGE
+        code, err = self.cli(['batch', 'edit', '--ids', 'ALREADY', '--book', '日常'])
+        self.assertEqual((code, err['code']), (1, 'NO_CHANGE'))
+
+        # 5. Standalone cancelled_like claimId expense can move (claim metadata untouched)
+        _, claim_conf = self.confirm(['batch', 'edit', '--ids', 'CLAIM-OK', '--book', '日常',
+                                      '--category', '交通'])
+        rec_map = {r['id']: r for r in self.fixture.records}
+        self.assertEqual(rec_map['CLAIM-OK']['bookId'], BOOK_DAILY)
+        self.assertEqual(rec_map['CLAIM-OK']['categoryId'], CAT_TRAN)
+        self.assertEqual(rec_map['CLAIM-OK']['financialContext']['claimId'], 'CLAIM-STANDALONE')
+
+        # 6. --ids-file + --book raises the single-tx cap to 5000 (65 records > legacy 50)
+        big_ids = []
+        for i in range(65):
+            rid = f'BM-{i:03d}'
+            big_ids.append(rid)
+            self.fixture.records.append(
+                _rec(rid, bookId=None, categoryId='0food', categoryIconTitle='Food',
+                     categoryIconName='color_icon_28', accountId=ACCT_TEST))
+        big_file = self.root / 'big_ids.txt'
+        big_file.write_text('\n'.join(big_ids) + '\n', encoding='utf-8')
+        _, big_conf = self.confirm(['batch', 'edit', '--ids-file', str(big_file),
+                                    '--book', '日常', '--category', '交通'])
+        self.assertEqual(big_conf['data']['after']['modifiedCount'], 65)
+        rec_map = {r['id']: r for r in self.fixture.records}
+        self.assertTrue(all(rec_map[rid]['bookId'] == BOOK_DAILY and rec_map[rid]['categoryId'] == CAT_TRAN
+                            for rid in big_ids))
+        # 5001 IDs exceeds the extended cap
+        too_many = self.root / 'too_many.txt'
+        too_many.write_text('\n'.join([f'X-{i}' for i in range(5001)]) + '\n', encoding='utf-8')
+        code, err = self.cli(['batch', 'edit', '--ids-file', str(too_many), '--book', '日常', '--no-count'])
+        self.assertEqual((code, err['code']), (1, 'BATCH_TOO_LARGE'))
+        # --ids (not --ids-file) keeps the legacy 50 cap even with --book
+        code, err = self.cli(['batch', 'edit', '--ids', ','.join(big_ids[:51]), '--book', '日常', '--no-count'])
+        self.assertEqual((code, err['code']), (1, 'BATCH_TOO_LARGE'))
+
+        # 7. Guardrails: non-simple types / linked context records are refused before any write
+        guard_cases = [
+            ('G-T2', {'type': 2}, None),
+            ('G-T3', {'type': 3, 'categoryId': None, 'accountId': None}, None),
+            ('G-T4', {'type': 4, 'categoryId': None}, None),
+            ('G-T5', {'type': 5, 'categoryId': None}, None),
+            ('G-INST', {'financialContext': {'installmentPKey': 'INST-1'}}, None),
+            ('G-COMB', {'financialContext': {'combinationRelatedPkey': 'COMB-1'}}, None),
+            ('G-REF', {'financialContext': {'refundRelatedPkey': 'REF-1'}}, None),
+            ('G-CLAIM3', {'financialContext': {'claimStatusType': 3, 'claimId': 'C-3'}}, None),
+        ]
+        for rid, overrides, _ in guard_cases:
+            base = {'bookId': None, 'categoryId': '0food', 'categoryIconTitle': 'Food',
+                    'categoryIconName': 'color_icon_28'}
+            base.update(overrides)
+            self.fixture.records.append(_rec(rid, **base))
+            code, err = self.cli(['batch', 'edit', '--ids', rid, '--book', '日常', '--category', '交通'])
+            self.assertEqual((code, err['code']), (1, 'BATCH_UNSUPPORTED_RECORD'), (rid, err))
+
+        # 8. Heterogeneous types with --category, bad/archived books, category missing in target
+        code, err = self.cli(['batch', 'edit', '--ids', 'MIX-INC,ALREADY', '--book', '日常',
+                              '--category', '三餐'])
+        self.assertEqual((code, err['code']), (1, 'BATCH_HETEROGENEOUS_RECORDS'))
+        code, err = self.cli(['batch', 'edit', '--ids', 'ALREADY', '--book', '不存在的账本',
+                              '--category', '三餐'])
+        self.assertEqual((code, err['code']), (1, 'NOT_FOUND'))
+        code, err = self.cli(['batch', 'edit', '--ids', 'ALREADY', '--book', '归档账本',
+                              '--category', '三餐'])
+        self.assertEqual((code, err['code']), (1, 'NOT_FOUND'))
+        code, err = self.cli(['batch', 'edit', '--ids', 'ALREADY', '--book', '日常',
+                              '--category', '咖啡'])
+        self.assertEqual((code, err['code']), (1, 'NOT_FOUND'))
+        code, err = self.cli(['batch', 'edit', '--ids', 'ALREADY', '--book', '  ',
+                              '--category', '三餐'])
+        self.assertEqual((code, err['code']), (1, 'INVALID_BOOK'))
+
+        # 9. Account book-scope guard (preferBookKey) and protected PoC test book stays account-free
+        self.fixture.accounts[2]['preferBookKey'] = BOOK_TEST  # ACCT_ALT
+        self.fixture.records.append(
+            _rec('SCOPED', bookId=BOOK_TEST, categoryId=CAT_TEST_SUB, categoryIconTitle='三餐',
+                 categoryIconName='test_food_17', accountId=ACCT_ALT))
+        code, err = self.cli(['batch', 'edit', '--ids', 'SCOPED', '--book', '日常', '--category', '三餐'])
+        self.assertEqual((code, err['code']), (1, 'ACCOUNT_BOOK_MISMATCH'))
+        code, err = self.cli(['batch', 'edit', '--ids', 'ALREADY', '--book', 'Agent CLI 测试',
+                              '--category', '三餐'])
+        self.assertEqual((code, err['code']), (1, 'WRITE_SCOPE_DENIED'))
 
 
 if __name__ == '__main__':

@@ -6,6 +6,23 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.0.5] - 2026-12-27
+
+### Added
+
+- **`batch edit --book <BOOK>` 跨账本迁移与目标账本分类解析**：
+  - `batch edit` 新增 `--book <BOOK>`（活动账本名称、稳定 ID、`default` 或 `默认账本`），单事务 `tx` 将简单 `type=0/1` 记录的 `mutipleBookPkey` 迁入目标账本（迁入内置默认账本写 `null`）。
+  - 与 `--category CAT` 组合时，分类在目标账本的活动分类中解析（避免源/目标账本同名分类串用），并同事务同步刷新记录的分类图标快照三元组 `typePkey` / `typeIconTitle` / `typeIconName`。
+  - 未传 `--category` 时仅允许移动现有分类已属于目标账本且活动的记录（用于修复 `mutipleBookPkey` 与 `typePkey` 不一致）；缺少分类或分类不属于目标账本返回 `BOOK_CATEGORY_MISMATCH`。
+  - `--ids-file <path>` 与 `--book` 组合时将单事务上限提升至 `5000` 条（与 `--strip-marker` 策略一致，与 `realm-reader.cjs` 的 `recordIds` 上限对齐），使数千条跨账本迁移可按批次合并为少量事务与备份；`--ids`/`--id` 或常规 `batch edit` 仍维持 `50` 条上限。
+  - **护栏**：完整沿用 `ensure_simple_record`（`type=2/3/4/5`、分期、组合单、退款、报销、自动记账等关联记录一律 `BATCH_UNSUPPORTED_RECORD`）；校验绑定账户的 `preferBookKey` 账本范围（`ACCOUNT_BOOK_MISMATCH`）；保护测试账本保持无账户（`WRITE_SCOPE_DENIED`）；不修改金额、账户、币种或任何 `type=2` 余额锚点，账户余额保持不变。
+  - `scripts/install-writer.sh` 默认 tag 升至 `v1.0.5`；`README.md`、`docs/CLI_CONTRACT.md`、`docs/V09_REFUND_FEE_BUDGET_BATCH.md`、`skills/icost-finance/` 同步更新；`native/realm_writer.cpp` 无需改动（`tx` 已原生支持 `ICRecordModel.mutipleBookPkey` 与 `typePkey`/`typeIconTitle`/`typeIconName`）。
+
+### Verification
+
+- **离线测试**：`test_v09.py` 新增 `test_batch_edit_book_migration_and_guards`，覆盖默认账本 `null`/`""` 记录迁入自建账本、迁回 `default` 写 `null`、同名分类在目标账本解析、图标三元组刷新、缺分类/跨账本分类不匹配、`--ids-file --book` 65 条单事务与 `5001` 条上限拒绝、`--ids` 仍限 50 条、`type=2/3/4/5`/分期/组合/退款/报销护栏、异类型记录、未知/归档账本、账户 `preferBookKey` 范围与保护测试账本无账户护栏。
+- **隔离克隆集成验证**：`test_v09_clone_integration.py` 新增 v1.0.5 段，在一次性临时克隆副本以真实 `bin/icost-realm-writer tx` 将 60 条真实简单 `type=0` 记录单事务迁入新建账本并解析目标分类，全表 diff 精确断言仅 60 条记录变化、所有 `ICAssetModel` 行字节一致、`reconcile` 零差额；另验证迁入内置默认账本、`type=2` 锚点拒绝且文件零变化、未传 `--category` 拒绝；同步修复克隆测试按标题动态定位保护测试账本（兼容 pKey 变更）与 `--strip-marker` 段改用活动记录。`npm run check`、`npm test` 全绿。
+
 ## [1.0.4] - 2026-12-27
 
 ### Added

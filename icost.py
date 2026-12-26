@@ -779,7 +779,8 @@ def parser():
     bat_ed.add_argument('--ids', help='Comma-separated record IDs (pKeys)')
     bat_ed.add_argument('--ids-file', help='Path to file with record IDs (one per line or comma-separated; # comments ignored)')
     bat_ed.add_argument('--id', action='append', help='Single record ID (repeatable)')
-    bat_ed.add_argument('--category', help='New category name or ID (requires homogeneous book and record type)')
+    bat_ed.add_argument('--book', help='Move records to target active book (name, ID, or "default"); resolves --category in target book, refreshes typeIconTitle/typeIconName, and raises the --ids-file batch cap to 5000')
+    bat_ed.add_argument('--category', help='New category name or ID (requires homogeneous type; resolved in --book when provided, else homogeneous source book)')
     bat_ed.add_argument('--append-note', help='Append text to remark (preserves icost-cli marker unless --strip-marker)')
     bat_ed.add_argument('--strip-marker', action='store_true',
                         help='Explicitly strip leading icost-cli:<id> line from remark; raises edit batch cap to 5000')
@@ -1708,7 +1709,7 @@ def execute(options, reader, opener, directory):
                     'fee': 'fee list/show/set/delete for plain same-currency type=3, transferType=0 transfers (type=3, transferType=1 partner, anchor-aware balance; ordinary records & cross-currency guarded)',
                     'budget': 'budget list/show/set/delete (ICBudgetModel month/year/week total & category budgets, noCountCategory, isDefault, total >= top-level category sum)',
                     'book': 'books list [--all] / books show (includes built-in default book id="default") + book create (with preset categories) / rename / archive / unarchive (ICMutipleBookModel)',
-                    'batch': 'batch rollback <batch-id> + batch edit (--batch-id or --ids/--id; single Realm tx, requires --plan-hash on --confirm, anchor-aware rollback)',
+                    'batch': 'batch rollback <batch-id> + batch edit (--batch-id or --ids/--ids-file/--id; single Realm tx, requires --plan-hash on --confirm, anchor-aware rollback; v1.0.5 adds --book cross-book migration resolving --category/typeIconTitle/typeIconName in the target book with a 5000-record --ids-file cap and account-scope/protected-book guards)',
                 },
                 'v08Capabilities': {
                     'reimburse': 'reimburse list/show (6 claim group shapes across full history), reimburse create (type=4, cST=0), reimburse settle (full/partial/excess/--stay-pending in one tx), reimburse delete (atomic group soft delete)',

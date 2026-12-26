@@ -9,10 +9,15 @@ directory, and verify every affected record/account via fresh readback:
     or request IDs stored in the local `imports` journal), soft-deletes them
     (`status=2, syncStatus=0, modifyTp=now`), and reverses post-anchor account
     `rawPrice` deltas using each account's latest `type=2` anchor.
-  * `batch edit`: reclassifies (`--category`), appends notes (`--append-note`),
-    edits tags (`--add-tag`, `--remove-tag`, `--tags`, `--clear-tags`), or toggles
-    `--no-count`/`--count`/`--no-budget`/`--budget` across a `--batch-id` or
-    explicit `--ids`/`--id` list of active simple type=0/1 records.
+  * `batch edit`: reclassifies (`--category`), moves records to another active
+    book (`--book`, resolving `--category` in the target book and refreshing the
+    record's `typeIconTitle`/`typeIconName` snapshot), appends notes
+    (`--append-note`), edits tags (`--add-tag`, `--remove-tag`, `--tags`,
+    `--clear-tags`), or toggles `--no-count`/`--count`/`--no-budget`/`--budget`
+    across a `--batch-id` or explicit `--ids`/`--id`/`--ids-file` list of active
+    simple type=0/1 records.  `--ids-file` combined with `--book` raises the
+    single-transaction cap to 5000 records (like `--strip-marker`) so a large
+    cross-book migration commits with one backup per batch.
 """
 from __future__ import annotations
 
@@ -28,8 +33,9 @@ from icost_realm import (_apply_tags_edit, _convert_amount, _decimal_or_none,
                          _marker_prefix, _plan_hash, _record_lock_fields, _strip_marker_prefix,
                          ensure_simple_record, project_record, tx_update)
 from icost_reconcile import _quantize, account_latest_anchor, is_after_anchor
-from icost_requests import (active_categories, categories_for_book, request_id,
-                            resolve, same_book_id)
+from icost_requests import (TEST_ID, TEST_NAME, active_books, active_categories,
+                            categories_for_book, is_default_book, is_default_book_id,
+                            request_id, resolve, resolve_book_ref, same_book_id)
 import icost_realm as _realm_module
 
 
@@ -40,6 +46,7 @@ def now_ms():
 KINDS = ('batch-rollback', 'batch-edit')
 MAX_BATCH_SIZE = 50
 MAX_STRIP_MARKER_BATCH_SIZE = 5000
+MAX_EXTENDED_BATCH_SIZE = 5000
 
 
 def _validate_batch_id(value: str) -> str:
@@ -133,7 +140,25 @@ def _parse_id_list(options) -> list[str]:
 
 
 def _effective_edit_limit(options) -> int:
-    return MAX_STRIP_MARKER_BATCH_SIZE if bool(getattr(options, 'strip_marker', False)) else MAX_BATCH_SIZE
+    if bool(getattr(options, 'strip_marker', False)):
+        return MAX_STRIP_MARKER_BATCH_SIZE
+    book = getattr(options, 'book', None)
+    if getattr(options, 'ids_file', None) is not None and isinstance(book, str) and book.strip():
+        return MAX_EXTENDED_BATCH_SIZE
+    return MAX_BATCH_SIZE
+
+
+def _account_allows_book(account: dict | None, target_book_id: str | None) -> bool:
+    """Mirror record edit's account book-scope guard (preferBookKey)."""
+    scope = (account or {}).get('preferBookKey')
+    if scope in (None, ''):
+        return True
+    if not isinstance(scope, str):
+        return False
+    tokens = scope.split(',')
+    if is_default_book_id(target_book_id):
+        return any(tok in ('default', '') for tok in tokens)
+    return target_book_id in tokens
 
 
 # --------------------------------------------------------------------------- context
@@ -351,6 +376,7 @@ def _append_note_text(existing_remark: str | None, append_text: str, *, strip_ma
 def plan_edit(options, ctx):
     source_label, records = _resolve_batch_targets(options, ctx, action='edit')
 
+    book_sel = getattr(options, 'book', None)
     cat_sel = getattr(options, 'category', None)
     append_note = getattr(options, 'append_note', None)
     strip_marker = bool(getattr(options, 'strip_marker', False))
@@ -364,10 +390,10 @@ def plan_edit(options, ctx):
     budget = bool(getattr(options, 'budget', False))
 
     has_tag_opt = any([raw_tags is not None, bool(add_tag), bool(remove_tag), clear_tags])
-    if not any([cat_sel is not None, append_note is not None, strip_marker, has_tag_opt,
+    if not any([book_sel is not None, cat_sel is not None, append_note is not None, strip_marker, has_tag_opt,
                 no_count, count, no_budget, budget]):
         raise IcostError('INVALID_ARGUMENTS',
-                         'batch edit requires at least one mutation (--category, --append-note, --strip-marker, tags, or marks)')
+                         'batch edit requires at least one mutation (--book, --category, --append-note, --strip-marker, tags, or marks)')
     if no_count and count:
         raise IcostError('INVALID_ARGUMENTS', '--no-count and --count are mutually exclusive')
     if no_budget and budget:
@@ -376,17 +402,53 @@ def plan_edit(options, ctx):
         if not isinstance(append_note, str) or not append_note or len(append_note) > 500 or '\0' in append_note:
             raise IcostError('INVALID_NOTE', '--append-note must be 1..500 characters without NUL')
 
+    target_book = None
+    target_book_id = None
+    if book_sel is not None:
+        if not isinstance(book_sel, str) or not book_sel.strip():
+            raise IcostError('INVALID_BOOK', '--book must be a non-empty name or stable ID')
+        target_book = resolve_book_ref(active_books(ctx.get('books', [])), book_sel.strip())
+        target_book_id = None if is_default_book(target_book) else target_book['id']
+        if target_book_id == TEST_ID and target_book.get('title') != TEST_NAME:
+            raise IcostError('WRITE_SCOPE_DENIED', 'Protected test book name and stable ID must still match')
+
     target_cat = None
     if cat_sel is not None:
-        book_ids = {r.get('bookId') or None for r in records}
         types = {r.get('type') for r in records}
-        if len(book_ids) != 1 or len(types) != 1:
-            raise IcostError('BATCH_HETEROGENEOUS_RECORDS',
-                             '--category requires all target records to belong to the same book and type (0 or 1)')
-        bid = next(iter(book_ids))
+        if target_book is not None:
+            if len(types) != 1:
+                raise IcostError('BATCH_HETEROGENEOUS_RECORDS',
+                                 '--category requires all target records to share the same type (0 or 1)')
+            resolve_bid = target_book_id
+        else:
+            book_ids = {None if is_default_book_id(r.get('bookId')) else r.get('bookId') for r in records}
+            if len(book_ids) != 1 or len(types) != 1:
+                raise IcostError('BATCH_HETEROGENEOUS_RECORDS',
+                                 '--category requires all target records to belong to the same book and type (0 or 1)')
+            resolve_bid = next(iter(book_ids))
         rtype = next(iter(types))
-        candidates = categories_for_book(ctx.get('categories', []), bid, record_type=rtype, active_only=True)
+        candidates = categories_for_book(ctx.get('categories', []), resolve_bid, record_type=rtype, active_only=True)
         target_cat = resolve(candidates, cat_sel)
+    elif target_book is not None:
+        valid_by_type: dict[int, set[str]] = {}
+        for rec in records:
+            if same_book_id(rec.get('bookId'), target_book_id):
+                continue
+            cid = rec.get('categoryId') or None
+            if cid is None:
+                raise IcostError(
+                    'BOOK_CATEGORY_MISMATCH',
+                    f'Record {rec["id"]} has no category; pass --category for target book {target_book["title"]!r}',
+                )
+            rt = rec.get('type')
+            if rt not in valid_by_type:
+                valid_by_type[rt] = {c['id'] for c in categories_for_book(
+                    ctx.get('categories', []), target_book_id, record_type=rt, active_only=True)}
+            if cid not in valid_by_type[rt]:
+                raise IcostError(
+                    'BOOK_CATEGORY_MISMATCH',
+                    f'Record {rec["id"]} category {cid!r} does not belong to target book {target_book["title"]!r}; pass --category',
+                )
 
     now = now_ms()
     ops = []
@@ -401,11 +463,26 @@ def plan_edit(options, ctx):
         tags=raw_tags, add_tag=add_tag, remove_tag=remove_tag,
         remove_tag_key=None, clear_tags=clear_tags,
     )
+    accounts_by_id = {a['id']: a for a in ctx.get('accounts', [])}
 
     for rec in records:
         before_proj = project_record(rec, ctx)
         sets = {}
         after_rec = dict(rec)
+
+        if target_book is not None and not same_book_id(rec.get('bookId'), target_book_id):
+            aid = rec.get('accountId') or None
+            acct = accounts_by_id.get(aid) if aid else None
+            if acct is not None and not _account_allows_book(acct, target_book_id):
+                raise IcostError(
+                    'ACCOUNT_BOOK_MISMATCH',
+                    f'Account {acct.get("title")} book scope does not include target book {target_book["title"]!r}',
+                )
+            if target_book_id == TEST_ID and aid is not None:
+                raise IcostError('WRITE_SCOPE_DENIED',
+                                 'Protected PoC book stays account-free; select another explicit book')
+            sets['mutipleBookPkey'] = target_book_id
+            after_rec['bookId'] = target_book_id
 
         if target_cat is not None:
             if (rec.get('categoryId') != target_cat['id'] or
@@ -473,6 +550,10 @@ def plan_edit(options, ctx):
     if not ops:
         raise IcostError('NO_CHANGE', 'Nothing would change: all matched records already satisfy the requested values')
 
+    if target_book is not None:
+        moved = sum(1 for ch in changes if 'mutipleBookPkey' in ch['fields'])
+        if moved:
+            warnings.append(f'Moving {moved} record(s) to book {target_book["title"]!r}')
     if strip_marker:
         warnings.append('Leading icost-cli request markers are stripped from affected remarks (--strip-marker); idempotency anchors will be removed')
     warnings.append(f'Batch edit updates {len(ops)} simple record(s) atomically in one Realm tx')
@@ -485,10 +566,10 @@ def plan_edit(options, ctx):
     }
     payload = {
         'kind': 'batch-edit', 'source': source_label,
-        'before': [{'id': b['id'], 'categoryId': b['categoryId'], 'remark': b['remark'],
+        'before': [{'id': b['id'], 'bookId': b.get('bookId'), 'categoryId': b['categoryId'], 'remark': b['remark'],
                     'tagKeys': b['tagKeys'], 'noCount': b['noCount'], 'noBudget': b['noBudget'],
                     'modifyTp': b['modifyTp']} for b in before_items],
-        'after': [{'id': a['id'], 'categoryId': a['categoryId'], 'remark': a['remark'],
+        'after': [{'id': a['id'], 'bookId': a.get('bookId'), 'categoryId': a['categoryId'], 'remark': a['remark'],
                    'tagKeys': a['tagKeys'], 'noCount': a['noCount'], 'noBudget': a['noBudget']} for a in after_items],
     }
     target_id = getattr(options, 'batch_id', None) or records[0]['id']
@@ -540,9 +621,9 @@ def verify(plan_obj, data):
             diffs.append({'field': rid, 'expected': 'present', 'actual': None})
             continue
         actual = project_record(rec, data)
-        for field in ('categoryId', 'categoryIconTitle', 'categoryIconName', 'remark',
+        for field in ('bookId', 'categoryId', 'categoryIconTitle', 'categoryIconName', 'remark',
                       'tagKeys', 'noCount', 'noBudget', 'syncStatus'):
-            if field in ('categoryId', 'tagKeys'):
+            if field in ('bookId', 'categoryId', 'tagKeys'):
                 if (actual.get(field) or None) != (exp.get(field) or None):
                     diffs.append({'field': f'{rid}.{field}', 'expected': exp.get(field), 'actual': actual.get(field)})
             elif actual.get(field) != exp.get(field):

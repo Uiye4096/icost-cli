@@ -63,13 +63,14 @@
 
 ## 4. 按批次安全回滚与批量重分类（`batch rollback` / `batch edit`）
 
-- **强制确认护栏**：`batch rollback` 与 `batch edit` 传入 `--confirm` 时**必须同时提供 `--plan-hash`**（否则拒绝 `PLAN_HASH_REQUIRED`），批大小上限 `50` 条；每条目标记录必须通过 `ensure_simple_record` 校验为简单 `type=0/1` 活动记录。
+- **强制确认护栏**：`batch rollback` 与 `batch edit` 传入 `--confirm` 时**必须同时提供 `--plan-hash`**（否则拒绝 `PLAN_HASH_REQUIRED`），常规批大小上限 `50` 条（`--ids-file` 配合 `--book` 或 `--strip-marker` 时提升至 `5000` 条）；每条目标记录必须通过 `ensure_simple_record` 校验为简单 `type=0/1` 活动记录。
 - **`batch rollback <BATCH_ID>`**：
   - 按 `icost-cli:import_<batch-id>_rN`、`icost-cli:<batch-id>` 以及本地 `operations.sqlite3` `imports` 清单记录的自定义 `requestId` 检索全部活动记录；
   - 单事务 `tx` 批量软删（`status=2, syncStatus=0, modifyTp=now`）并严格按各账户 `latestAnchorsByAccount` 锚点感知回退锚点后记录的 `ICAssetModel.price`（锚点前记录跳过余额回退）。
 - **`batch edit`**：
-  - 支持 `--batch-id <ID>` 或 `--ids <ID1,ID2,...>` / `--id <ID>`（互斥）；
-  - 支持 `--category CAT`（要求目标记录同账本且同收支类型）、`--append-note TEXT`（保留开头的 `icost-cli:` 请求前缀）、`--add-tag/--remove-tag/--tags/--clear-tags`、`--no-count/--count`、`--no-budget/--budget`；单事务提交并逐行读回校验。
+  - 支持 `--batch-id <ID>` 或 `--ids <ID1,ID2,...>` / `--ids-file <path>` / `--id <ID>`（互斥）；
+  - 支持 `--book BOOK`（v1.0.5）：将记录的 `mutipleBookPkey` 迁入目标活动账本（名称/稳定 ID/`default`/`默认账本`，内置默认账本写 `null`）；`--category` 在目标账本解析并同事务更新 `typePkey`/`typeIconTitle`/`typeIconName`；未传 `--category` 时仅当现有分类属于目标账本且活动才可迁移，否则 `BOOK_CATEGORY_MISMATCH`；不改金额/账户/币种/锚点，账户余额不变；受 `ensure_simple_record`、账户 `preferBookKey` 账本范围与保护测试账本无账户护栏约束；
+  - 支持 `--category CAT`（要求目标记录同账本且同收支类型；指定 `--book` 时在目标账本解析）、`--append-note TEXT`（保留开头的 `icost-cli:` 请求前缀）、`--strip-marker`、`--add-tag/--remove-tag/--tags/--clear-tags`、`--no-count/--count`、`--no-budget/--budget`；单事务提交并逐行读回校验。
 
 ---
 
