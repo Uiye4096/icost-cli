@@ -25,6 +25,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 import urllib.error
 import urllib.request
 
@@ -41,6 +42,8 @@ HOMEBREW_UPDATE_COMMAND = f'brew update && brew upgrade {HOMEBREW_FORMULA}'
 INSTALL_SH_URL = f'https://raw.githubusercontent.com/{REPO}/main/scripts/install.sh'
 INSTALL_SH_COMMAND = f'curl -fsSL {INSTALL_SH_URL} | bash'
 CHECK_TIMEOUT = 15
+OPEN_ATTEMPTS = 2
+OPEN_RETRY_DELAY = 0.3
 COMMAND_TIMEOUT = 900
 VERSION_RE = re.compile(r'^v?(\d+(?:\.\d+)*)$')
 OUTPUT_TAIL = 500
@@ -109,6 +112,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _read_with_retry(opener, request, *, timeout: int):
+    """Read one response, retrying once on transport-level connection resets/timeouts."""
+    last_error = None
+    for attempt in range(OPEN_ATTEMPTS):
+        try:
+            with opener(request, timeout=timeout) as response:
+                return response.read()
+        except urllib.error.HTTPError:
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            last_error = error
+            if attempt + 1 < OPEN_ATTEMPTS:
+                time.sleep(OPEN_RETRY_DELAY)
+    raise last_error
+
+
 def _fetch_web_latest(*, timeout: int = CHECK_TIMEOUT) -> dict:
     """Fallback when the unauthenticated GitHub API is rate limited (HTTP 403/429).
 
@@ -118,14 +137,25 @@ def _fetch_web_latest(*, timeout: int = CHECK_TIMEOUT) -> dict:
     opener = urllib.request.build_opener(_NoRedirect)
     request = urllib.request.Request(WEB_LATEST_URL, headers={'User-Agent': 'icost-cli'})
     location = ''
-    try:
-        with opener.open(request, timeout=timeout) as response:
-            location = response.headers.get('Location') or response.geturl()
-    except urllib.error.HTTPError as error:
-        if error.code in (301, 302, 303, 307, 308):
-            location = error.headers.get('Location') or ''
-        else:
+    last_error = None
+    for attempt in range(OPEN_ATTEMPTS):
+        try:
+            with opener.open(request, timeout=timeout) as response:
+                location = response.headers.get('Location') or response.geturl()
+            last_error = None
+            break
+        except urllib.error.HTTPError as error:
+            if error.code in (301, 302, 303, 307, 308):
+                location = error.headers.get('Location') or ''
+                last_error = None
+                break
             raise
+        except (urllib.error.URLError, TimeoutError, OSError) as error:
+            last_error = error
+            if attempt + 1 < OPEN_ATTEMPTS:
+                time.sleep(OPEN_RETRY_DELAY)
+    if last_error is not None:
+        raise last_error
     match = re.search(r'/releases/tag/([^/?#]+)', location or '')
     if not match:
         raise IcostError('UPDATE_CHECK_FAILED', 'GitHub releases/latest redirect did not contain a release tag')
@@ -155,8 +185,7 @@ def fetch_latest_release(*, urlopen=None, timeout: int = CHECK_TIMEOUT) -> dict:
         headers['Authorization'] = f'Bearer {token.strip()}'
     request = urllib.request.Request(RELEASES_API, headers=headers)
     try:
-        with opener(request, timeout=timeout) as response:
-            body = response.read()
+        body = _read_with_retry(opener, request, timeout=timeout)
         if isinstance(body, bytes):
             body = body.decode('utf-8')
         payload = json.loads(body)
@@ -172,8 +201,15 @@ def fetch_latest_release(*, urlopen=None, timeout: int = CHECK_TIMEOUT) -> dict:
         raise IcostError('UPDATE_CHECK_FAILED',
                          f'GitHub Releases API returned HTTP {error.code}; retry later or visit {RELEASES_PAGE}') from error
     except (urllib.error.URLError, TimeoutError, OSError, ValueError) as error:
-        raise IcostError('UPDATE_CHECK_FAILED',
-                         f'Could not check GitHub Releases ({error}); check network access or visit {RELEASES_PAGE}') from error
+        # API connections can reset independently of github.com; the public
+        # releases/latest redirect is a no-quota fallback for the same check.
+        try:
+            return _fetch_web_latest(timeout=timeout)
+        except Exception as fallback_error:
+            raise IcostError(
+                'UPDATE_CHECK_FAILED',
+                f'Could not check GitHub Releases ({error}); web fallback failed ({fallback_error}); '
+                f'check network access or visit {RELEASES_PAGE}') from error
     if not isinstance(payload, dict) or not isinstance(payload.get('tag_name'), str):
         raise IcostError('UPDATE_CHECK_FAILED', 'GitHub Releases API returned an unexpected payload')
     if payload.get('draft') or payload.get('prerelease'):

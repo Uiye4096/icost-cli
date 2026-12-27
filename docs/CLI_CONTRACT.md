@@ -72,7 +72,7 @@ v0.4–v1.1 通过受控直接 Realm 写入提供简单记录编辑/软删除、
 
 ### `icost update --check` / `icost update`
 
-- 通过 GitHub Releases API `https://api.github.com/repos/Uiye4096/icost-cli/releases/latest` 获取最新正式 Release tag（若设置了 `GITHUB_TOKEN` / `GH_TOKEN` 会自动携带 `Authorization: Bearer`）；若匿名 API 触发 403/429 限流，回退到 `https://github.com/Uiye4096/icost-cli/releases/latest` 的 302 `Location` 解析最新 tag（`releaseSource` 为 `api` 或 `web-redirect`）。
+- 通过 GitHub Releases API `https://api.github.com/repos/Uiye4096/icost-cli/releases/latest` 获取最新正式 Release tag（若设置了 `GITHUB_TOKEN` / `GH_TOKEN` 会自动携带 `Authorization: Bearer`）；传输层连接被重置/超时自动重试一次；若匿名 API 触发 403/429 限流、5xx 或重试后仍连接异常，回退到 `https://github.com/Uiye4096/icost-cli/releases/latest` 的 302 `Location` 解析最新 tag（`releaseSource` 为 `api` 或 `web-redirect`）。
 - 将最新 tag 与当前检出 `package.json` 的 `version` 按点分数字比较，返回 `data`（同时镜像到顶层字段以兼容简单脚本）：
   `{currentVersion, latestVersion, latestTag, updateAvailable, installMethod, installPath, releaseUrl, publishedAt, releaseSource, recommendedCommand, checkedAt}`。
 - `installMethod` 自动检测：

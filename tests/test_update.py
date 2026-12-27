@@ -210,10 +210,22 @@ class CheckForUpdateTests(unittest.TestCase):
         def refuse(request, timeout=None):
             raise urllib.error.URLError('offline')
 
-        with self.assertRaises(icost.IcostError) as error:
-            icost_update.check_for_update(base, urlopen=refuse)
+        with patch.object(icost_update, '_fetch_web_latest',
+                          side_effect=icost.IcostError('UPDATE_CHECK_FAILED', 'web also offline')) as web:
+            with self.assertRaises(icost.IcostError) as error:
+                icost_update.check_for_update(base, urlopen=refuse)
+        web.assert_called_once()
         self.assertEqual(error.exception.code, 'UPDATE_CHECK_FAILED')
         self.assertIn('Could not check GitHub Releases', str(error.exception))
+        self.assertIn('web fallback failed', str(error.exception))
+
+        fallback = {'tag': 'v1.1.0', 'version': '1.1.0',
+                    'url': 'https://github.com/Uiye4096/icost-cli/releases/tag/v1.1.0',
+                    'publishedAt': None, 'source': 'web-redirect'}
+        with patch.object(icost_update, '_fetch_web_latest', return_value=dict(fallback)) as web:
+            result = icost_update.check_for_update(base, urlopen=refuse)
+        web.assert_called_once()
+        self.assertEqual((result['latestVersion'], result['releaseSource']), ('1.1.0', 'web-redirect'))
 
         def not_found(request, timeout=None):
             raise urllib.error.HTTPError(icost_update.RELEASES_API, 404, 'Not Found', {}, None)
@@ -222,6 +234,23 @@ class CheckForUpdateTests(unittest.TestCase):
             icost_update.check_for_update(base, urlopen=not_found)
         self.assertEqual(error.exception.code, 'UPDATE_CHECK_FAILED')
         self.assertIn('HTTP 404', str(error.exception))
+
+    def test_transient_connection_reset_is_retried(self):
+        base = make_root(self.root / 'flaky', version='1.0.8', method='git')
+        calls = []
+
+        def flaky(request, timeout=None):
+            calls.append(request)
+            if len(calls) == 1:
+                raise ConnectionResetError(54, 'Connection reset by peer')
+            return FakeResponse({'tag_name': 'v1.1.0', 'html_url': 'https://example.invalid/rel',
+                                 'published_at': None, 'draft': False, 'prerelease': False})
+
+        with patch.object(icost_update, 'OPEN_RETRY_DELAY', 0):
+            result = icost_update.check_for_update(base, urlopen=flaky)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual((result['latestVersion'], result['releaseSource']), ('1.1.0', 'api'))
+        self.assertTrue(result['updateAvailable'])
 
     def test_rate_limited_api_falls_back_to_web_redirect(self):
         base = make_root(self.root / 'rate', version='1.0.8', method='git')
