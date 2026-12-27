@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const SCHEMA = 25101000101;
+const ISSUES_URL = 'https://github.com/Uiye4096/icost-cli/issues';
+const ISSUE_FEEDBACK = 'Please report your iCost version and the output of `icost doctor --json` at ' + ISSUES_URL + ' so support can be added.';
 const CONTEXT_PROPERTIES = {
   claimStatusType: 'int', claimId: 'string', isCustomClaim: 'bool', realClaimPrice: 'string',
   refundPrice: 'string', refundRelatedPkey: 'string', refundStatusType: 'int',
@@ -178,7 +180,7 @@ function validateRequest(request) {
   }
 }
 function validateSchema(realm) {
-  if (realm.schemaVersion !== SCHEMA) fail('SCHEMA_UNSUPPORTED', `Validated schema is ${SCHEMA}; found ${realm.schemaVersion}`);
+  if (realm.schemaVersion !== SCHEMA) fail('SCHEMA_UNSUPPORTED', `Validated schema is ${SCHEMA}; found ${realm.schemaVersion}. ${ISSUE_FEEDBACK}`);
   for (const [name, properties] of Object.entries(REQUIRED_PROPERTIES)) {
     const model = realm.schema.find(item => item.name === name);
     for (const [field, type] of Object.entries(properties)) {

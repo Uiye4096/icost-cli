@@ -19,12 +19,13 @@
   - 写入命令（直接 Realm 写入、`record add --confirm`、`records import --confirm`）对 `4.7.x` 之外的版本默认拒绝 `APP_VERSION_UNSUPPORTED`；用户显式设置环境变量 `ICOST_ALLOW_UNTESTED_APP_VERSION=1` 后放行，仍严格校验 schema。
   - 无法识别的版本号（非数字点分版本）一律 `APP_VERSION_UNSUPPORTED`；任何版本下 `schemaVersion != 25101000101` 依然硬拒绝 `SCHEMA_UNSUPPORTED`。
   - `doctor.data.appVersionPolicy` 返回当前版本与 schema 策略；`native/realm_writer.cpp` 仅校验 `fileFormatVersion == 23` 与 `schemaVersion == 25101000101`，无 App 版本硬编码，无需重编二进制。
-- **测试与文档**：`tests/test_icost.py` 新增 7 项版本策略单元测试（4.7.0/4.7.2/4.7.10 读写通过；4.8.0 同 schema 只读带 warning、写入默认拒绝且 `ICOST_ALLOW_UNTESTED_APP_VERSION=1` 放行；错误 schema 在所有版本/选项下仍 `SCHEMA_UNSUPPORTED`；写入路径使用 write capture；`doctor` 暴露 warning 与 `appVersionPolicy`）；同步更新 `README.md`（徽章与前提条件改为 `iCost 4.7.x`）、`docs/CLI_CONTRACT.md`、`skills/icost-finance/SKILL.md`、`package.json` / `package-lock.json`（`1.0.8`）、`scripts/install.sh` 与 `scripts/install-writer.sh`（默认 tag `v1.0.8`）。
+  - **兼容性反馈引导**：`APP_VERSION_UNSUPPORTED`、`SCHEMA_UNSUPPORTED` 错误以及未实测版本 warning 文案均附带 `https://github.com/Uiye4096/icost-cli/issues` 引导，请用户反馈 iCost 版本号与 `icost doctor --json` 输出，便于开发者第一时间跟进适配（`src/icost_reader.py`、`src/realm-reader.cjs`，`src/icost.py` 顶层错误兜底补全）。
+- **测试与文档**：`tests/test_icost.py` 新增 8 项版本策略与反馈引导单元测试（4.7.0/4.7.2/4.7.10 读写通过；4.8.0 同 schema 只读带 warning、写入默认拒绝且 `ICOST_ALLOW_UNTESTED_APP_VERSION=1` 放行；错误 schema 在所有版本/选项下仍 `SCHEMA_UNSUPPORTED`；写入路径使用 write capture；`doctor` 暴露 warning 与 `appVersionPolicy`；错误与 warning 文案含 Issues 链接）；`tests/test_realm-reader.cjs` 增加 `SCHEMA_UNSUPPORTED` 反馈引导断言；同步更新 `README.md`（徽章与前提条件改为 `iCost 4.7.x`）、`docs/CLI_CONTRACT.md`、`skills/icost-finance/SKILL.md`、`package.json` / `package-lock.json`（`1.0.8`）、`scripts/install.sh` 与 `scripts/install-writer.sh`（默认 tag `v1.0.8`）。
 - Release `v1.0.8` 复用已校验零本机路径的 `icost-realm-writer-macos-arm64`（SHA-256 `11584df5dd30857db1e52ec54c770ce3db29049203851ed07b5c37127d761cfe`）与 `.sha256` 资产；Homebrew Tap 与内置 skill 同步至 `1.0.8`。
 
 ### Verification
 
-- `npm run check`、`npm test`（242 项 Python 单元测试、26 项 Node 测试、14 项 skill 测试，1 项可选跳过）全绿。
+- `npm run check`、`npm test`（243 项 Python 单元测试、26 项 Node 测试、14 项 skill 测试，1 项可选跳过）全绿。
 - 在 schema `25101000101` 的 Realm 校验副本上以 iCost `4.7.2` 元数据实测 `doctor` 通过、`reconcile` 账户余额 31/31 一致（0 mismatch）；以 `4.8.0` 元数据实测只读通过并带 warning、写入默认 `APP_VERSION_UNSUPPORTED`、设 `ICOST_ALLOW_UNTESTED_APP_VERSION=1` 放行；对 schema `26081900101` 实测硬拒绝 `SCHEMA_UNSUPPORTED`。
 - 公开仓库隐私自检零个人路径、零个人邮箱、零真实账目；`bin/icost-realm-writer` 保持 `.gitignore` 不入库，未触碰 live `default.realm` 写入。
 

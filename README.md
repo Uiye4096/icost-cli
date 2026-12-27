@@ -20,7 +20,7 @@
 
 ## 前提条件
 
-- **macOS Apple Silicon + iCost 4.7.x**：CLI 与原生写引擎针对 macOS arm64 开发验证；以 Realm schema `25101000101` 为核心安全底线——`4.7.x` 补丁系列（4.7.0、4.7.1、4.7.2…）完全放行；更高版本（如 4.8.x）若 schema 仍为 `25101000101`，只读命令放行并在 `meta.warnings` 提示未完整实测，写入命令默认拒绝（需显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`）；schema 不匹配时一律硬拒绝 `SCHEMA_UNSUPPORTED`。
+- **macOS Apple Silicon + iCost 4.7.x**：CLI 与原生写引擎针对 macOS arm64 开发验证；以 Realm schema `25101000101` 为核心安全底线——`4.7.x` 补丁系列（4.7.0、4.7.1、4.7.2…）完全放行；更高版本（如 4.8.x）若 schema 仍为 `25101000101`，只读命令放行并在 `meta.warnings` 提示未完整实测，写入命令默认拒绝（需显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`）；schema 不匹配时一律硬拒绝 `SCHEMA_UNSUPPORTED`；遇到未适配版本时，错误/提示会引导前往 [GitHub Issues](https://github.com/Uiye4096/icost-cli/issues) 反馈 iCost 版本号与 `icost doctor --json` 输出。
 - **只读不限免费版，多端同步需 iCost Pro**：本地查询与记账不要求 Pro；CLI 不直接访问 iCloud，多设备同步由 iCost App 经 CloudKit 完成。
 - **运行依赖**：Node.js（建议 24.x）与 Python 3.11+；Homebrew 与一行脚本会自动处理依赖与写引擎。
 

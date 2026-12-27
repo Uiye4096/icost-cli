@@ -694,6 +694,8 @@ class SnapshotTests(unittest.TestCase):
         self.assertIn('4.8.0', warnings[0])
         self.assertIn('4.7.x', warnings[0])
         self.assertIn('read-only', warnings[0])
+        self.assertIn('https://github.com/Uiye4096/icost-cli/issues', warnings[0])
+        self.assertIn('icost doctor --json', warnings[0])
 
     def test_newer_series_with_matching_schema_blocks_writes_until_opt_in(self):
         self.set_version('4.8.0')
@@ -703,6 +705,8 @@ class SnapshotTests(unittest.TestCase):
                 self.capture(for_write=True)
             self.assertEqual(error.exception.code, 'APP_VERSION_UNSUPPORTED')
             self.assertIn('ICOST_ALLOW_UNTESTED_APP_VERSION=1', str(error.exception))
+            self.assertIn('https://github.com/Uiye4096/icost-cli/issues', str(error.exception))
+            self.assertIn('icost doctor --json', str(error.exception))
             run.assert_not_called()
         with patch.dict(os.environ, {'ICOST_ALLOW_UNTESTED_APP_VERSION': '1'}), \
              patch('icost_reader.subprocess.run', return_value=self.reader_result()):
@@ -768,6 +772,25 @@ class SnapshotTests(unittest.TestCase):
                 icost.execute(opts, icost.capture, lambda url: None, self.root / 'state')
         self.assertEqual(error.exception.code, 'APP_VERSION_UNSUPPORTED')
         self.assertEqual(len(seen), 1)
+
+    def test_schema_error_and_top_level_fallback_include_issue_feedback_link(self):
+        self.set_version('4.7.0')
+        with patch('icost_reader.subprocess.run', return_value=self.reader_result(99)), \
+             self.assertRaises(icost.IcostError) as error:
+            self.capture()
+        self.assertEqual(error.exception.code, 'SCHEMA_UNSUPPORTED')
+        self.assertIn('https://github.com/Uiye4096/icost-cli/issues', str(error.exception))
+        self.assertIn('icost doctor --json', str(error.exception))
+
+        def failing_reader(request):
+            raise icost.IcostError('SCHEMA_UNSUPPORTED', 'opened schema is not 25101000101')
+
+        with patch('icost.capture', failing_reader), redirect_stdout(io.StringIO()) as out:
+            code = icost.main(['doctor', '--json'], opener=lambda url: None, directory=self.root / 'state')
+        payload = json.loads(out.getvalue())
+        self.assertEqual((code, payload['code']), (1, 'SCHEMA_UNSUPPORTED'))
+        self.assertEqual(payload['message'].count('https://github.com/Uiye4096/icost-cli/issues'), 1)
+        self.assertIn('icost doctor --json', payload['message'])
 
     def test_doctor_surfaces_version_warning_and_policy(self):
         warning = 'iCost 4.8.0 is outside the validated 4.7.x series; read-only access allowed'

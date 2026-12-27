@@ -291,7 +291,10 @@ test('unsupported schema is refused on a disposable synthetic database', () => {
     const result = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'realm-reader.cjs'), target],
       {input: '{"action":"doctor"}', encoding: 'utf8', timeout: 15000});
     assert.equal(result.status, 1);
-    assert.equal(JSON.parse(result.stderr).code, 'SCHEMA_UNSUPPORTED');
+    const failure = JSON.parse(result.stderr);
+    assert.equal(failure.code, 'SCHEMA_UNSUPPORTED');
+    assert.match(failure.message, /https:\/\/github\.com\/Uiye4096\/icost-cli\/issues/);
+    assert.match(failure.message, /icost doctor --json/);
   } finally { fs.rmSync(other, {recursive: true, force: true}); }
 });
 

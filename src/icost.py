@@ -15,7 +15,7 @@ import subprocess
 import sys
 
 from icost_reader import (IcostError, capture, capture_for_write, ALLOW_UNTESTED_APP_ENV,
-                          SUPPORTED_APP_SERIES, SUPPORTED_SCHEMA)
+                          ISSUES_URL, ISSUE_FEEDBACK_GUIDANCE, SUPPORTED_APP_SERIES, SUPPORTED_SCHEMA)
 from icost_currencies import CURRENCY_DIGITS, currency_code, currency_items
 
 from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, request_id, amount_text, date_epoch,
@@ -1835,7 +1835,13 @@ def main(argv=None, *, reader=None, opener=None, directory=None):
             error_code = 'IO_ERROR'
         else:
             error_code = 'INTERNAL_ERROR'
-        result = {'status': 'error', 'code': error_code, 'message': str(error)[:600]}
+        message = str(error)
+        if error_code in ('APP_VERSION_UNSUPPORTED', 'SCHEMA_UNSUPPORTED') and ISSUES_URL not in message:
+            room = max(0, 600 - len(ISSUE_FEEDBACK_GUIDANCE) - 1)
+            message = f'{message[:room].rstrip()} {ISSUE_FEEDBACK_GUIDANCE}'
+        else:
+            message = message[:600]
+        result = {'status': 'error', 'code': error_code, 'message': message}
         code = 1
         if attempted:
             result = {'status': 'pending', 'code': 'POST_DISPATCH_FAILURE',

@@ -17,6 +17,7 @@
 - 无法识别的版本号（非数字点分版本，如 `future`）一律返回 `APP_VERSION_UNSUPPORTED`。
 - 任何版本下 `schemaVersion != 25101000101` 都硬拒绝 `SCHEMA_UNSUPPORTED`，不因只读、版本号或环境变量放宽。
 - `doctor.data.appVersionPolicy` 返回 `{validatedSeries, schemaVersion, readOnlyOutsideSeries, writeOutsideSeries, allowUntestedEnv}`。
+- `APP_VERSION_UNSUPPORTED`、`SCHEMA_UNSUPPORTED` 错误以及未实测版本 warning 文案均附带反馈引导：请用户前往 `https://github.com/Uiye4096/icost-cli/issues` 反馈 iCost 版本号与 `icost doctor --json` 输出。`icost.py` 顶层错误输出会对缺失该引导的兼容性错误统一补全。
 
 ## 命令与响应 data
 
