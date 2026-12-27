@@ -4,11 +4,11 @@
 
 **面向 AI Agent 与终端用户的 macOS iCost 本地账本 CLI**
 
-完整覆盖 iCost 4.7.0 全部 25 张 Realm 表 · 默认预演 · 受控单事务写入 · 新鲜读回核对 · 全程 JSON
+完整覆盖 iCost 4.7.x 全部 25 张 Realm 表 · 默认预演 · 受控单事务写入 · 新鲜读回核对 · 全程 JSON
 
 [![Latest Release](https://img.shields.io/github/v/release/Uiye4096/icost-cli?style=flat-square&label=release&color=1f6feb)](https://github.com/Uiye4096/icost-cli/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-000000?style=flat-square&logo=apple&logoColor=white)](#前提条件)
-[![iCost](https://img.shields.io/badge/iCost-4.7.0-2ea44f?style=flat-square)](#前提条件)
+[![iCost](https://img.shields.io/badge/iCost-4.7.x-2ea44f?style=flat-square)](#前提条件)
 [![Realm Tables](https://img.shields.io/badge/Realm%20tables-25%2F25-8957e5?style=flat-square)](docs/V10_COMPLETE_COVERAGE.md)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-blue?style=flat-square)](LICENSE)
 
@@ -16,11 +16,11 @@
 
 </div>
 
-> 当前版本 **v1.0.7**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前版本 **v1.0.8**，变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 前提条件
 
-- **macOS Apple Silicon + iCost 4.7.0**：CLI 与原生写引擎针对 macOS arm64 开发验证；仅支持 iCost 4.7.0（Realm schema `25101000101`），其他版本会明确报错而非冒险读取。
+- **macOS Apple Silicon + iCost 4.7.x**：CLI 与原生写引擎针对 macOS arm64 开发验证；以 Realm schema `25101000101` 为核心安全底线——`4.7.x` 补丁系列（4.7.0、4.7.1、4.7.2…）完全放行；更高版本（如 4.8.x）若 schema 仍为 `25101000101`，只读命令放行并在 `meta.warnings` 提示未完整实测，写入命令默认拒绝（需显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`）；schema 不匹配时一律硬拒绝 `SCHEMA_UNSUPPORTED`。
 - **只读不限免费版，多端同步需 iCost Pro**：本地查询与记账不要求 Pro；CLI 不直接访问 iCloud，多设备同步由 iCost App 经 CloudKit 完成。
 - **运行依赖**：Node.js（建议 24.x）与 Python 3.11+；Homebrew 与一行脚本会自动处理依赖与写引擎。
 
@@ -119,6 +119,7 @@ flowchart LR
 - **默认预演 + 计划绑定**：所有写命令默认 `--dry-run`，显式 `--confirm` 才提交；`--plan-hash` 将确认绑定到已核对计划，`batch` 强制要求。
 - **写前全量备份**：修改前完整备份 iCost `Data` 目录并校验 SHA-256 清单，默认保存在 `~/Library/Application Support/icost-cli/backups/`。
 - **单事务 + 新鲜读回**：原生写引擎在单事务内校验格式/schema/整文件哈希，提交后用全新快照按稳定 `pKey` 读回，`confirmed` 且 `readbackVerified: true` 才算成功。
+- **版本与 schema 守卫**：以 Realm schema `25101000101`（fileFormat 23）为核心底线；`4.7.x` 补丁系列完整验证，未实测版本仅允许只读并附带 `meta.warnings`，写入需显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`。
 - **边界清晰**：转账、活跃报销、分期、组合单等复杂记录拒绝直接改删并提示回 iCost App；仅 OSS 图片上传/删除不支持写入（`IMAGE_WRITE_UNSUPPORTED`）。
 
 ## 更多文档

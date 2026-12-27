@@ -14,7 +14,8 @@ import stat
 import subprocess
 import sys
 
-from icost_reader import IcostError, capture
+from icost_reader import (IcostError, capture, capture_for_write, ALLOW_UNTESTED_APP_ENV,
+                          SUPPORTED_APP_SERIES, SUPPORTED_SCHEMA)
 from icost_currencies import CURRENCY_DIGITS, currency_code, currency_items
 
 from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, request_id, amount_text, date_epoch,
@@ -1073,6 +1074,7 @@ TEMPLATE_KINDS = {'create': 'template-create', 'edit': 'template-edit', 'delete'
 
 
 def execute(options, reader, opener, directory):
+    write_reader = capture_for_write if reader is capture else reader
     if options.command == 'record' and options.action in ('edit', 'delete'):
         from icost_realm import run as run_realm_write
         return run_realm_write('record-' + options.action, options, reader, directory)
@@ -1442,7 +1444,7 @@ def execute(options, reader, opener, directory):
                 'meta': {'catalogSource': 'iCost 4.7.0 supportCurrencyList', 'minorUnitsSource': 'ISO 4217 2026-09-17; legacy BGN=2', 'liveCurrencySettings': False}}
     if options.command == 'records' and options.action == 'import':
         from icost_importer import run_import
-        return run_import(options, reader, opener, directory, operation_store, submit)
+        return run_import(options, write_reader if options.confirm else reader, opener, directory, operation_store, submit)
     if options.command == 'imports':
         from icost_importer import show_import
         return {'status': 'ok', 'data': show_import(options.batch_id, directory, validate_store, validate_state_file)}
@@ -1451,7 +1453,7 @@ def execute(options, reader, opener, directory):
     if options.command == 'record':
         validate_write_options(options)
         if options.confirm:
-            return submit(options, reader, opener, directory)
+            return submit(options, write_reader, opener, directory)
         response = read_context(options, reader)
         intent, url = prepare(options, response['data'])
         record = matching_record(response['data'], intent)
@@ -1733,6 +1735,13 @@ def execute(options, reader, opener, directory):
                 },
                 'note': 'doctor always reads the live Realm through a disposable read-only snapshot; ICOST_REALM_PATH only redirects write commands and clone tests',
             },
+        }
+        response['data']['appVersionPolicy'] = {
+            'validatedSeries': SUPPORTED_APP_SERIES,
+            'schemaVersion': SUPPORTED_SCHEMA,
+            'readOnlyOutsideSeries': 'allowed with a meta.warnings entry when the Realm schema matches',
+            'writeOutsideSeries': f'refused unless {ALLOW_UNTESTED_APP_ENV}=1 and the Realm schema matches',
+            'allowUntestedEnv': ALLOW_UNTESTED_APP_ENV,
         }
         return {'status': 'ok', **response}
     if options.command == 'accounts':

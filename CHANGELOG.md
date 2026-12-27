@@ -6,6 +6,28 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.0.8] - 2026-12-27
+
+### Fixed
+
+- **兼容 iCost 4.7.2 等 4.7.x 补丁版本**：此前 CLI 将 App 版本硬编码为精确等于 `4.7.0`，外部用户升级到 iCost `4.7.2` 后所有命令（含 `icost doctor --json`）都会报 `APP_VERSION_UNSUPPORTED`。现改为以 Realm `schemaVersion == 25101000101` 为核心安全底线，`4.7.x` 补丁系列（`^4\.7(?:\.\d+)*$`，如 `4.7.0`、`4.7.1`、`4.7.2`、`4.7.10`）完全放行，无报错、无阻断。
+
+### Changed
+
+- **版本校验策略升级（`src/icost_reader.py` / `src/icost.py` / `src/icost_realm.py`）**：
+  - 只读命令（含 `doctor` / `reconcile`）遇到未实测的合法版本（如未来 `4.8.x`）且 `schemaVersion == 25101000101` 时放行，并在 `meta.appVersionTested=false` 与 `meta.warnings[]` 中提示未完整实测该版本；快照 `meta` 新增 `appVersionSeries: "4.7.x"`、`appVersionTested`。
+  - 写入命令（直接 Realm 写入、`record add --confirm`、`records import --confirm`）对 `4.7.x` 之外的版本默认拒绝 `APP_VERSION_UNSUPPORTED`；用户显式设置环境变量 `ICOST_ALLOW_UNTESTED_APP_VERSION=1` 后放行，仍严格校验 schema。
+  - 无法识别的版本号（非数字点分版本）一律 `APP_VERSION_UNSUPPORTED`；任何版本下 `schemaVersion != 25101000101` 依然硬拒绝 `SCHEMA_UNSUPPORTED`。
+  - `doctor.data.appVersionPolicy` 返回当前版本与 schema 策略；`native/realm_writer.cpp` 仅校验 `fileFormatVersion == 23` 与 `schemaVersion == 25101000101`，无 App 版本硬编码，无需重编二进制。
+- **测试与文档**：`tests/test_icost.py` 新增 7 项版本策略单元测试（4.7.0/4.7.2/4.7.10 读写通过；4.8.0 同 schema 只读带 warning、写入默认拒绝且 `ICOST_ALLOW_UNTESTED_APP_VERSION=1` 放行；错误 schema 在所有版本/选项下仍 `SCHEMA_UNSUPPORTED`；写入路径使用 write capture；`doctor` 暴露 warning 与 `appVersionPolicy`）；同步更新 `README.md`（徽章与前提条件改为 `iCost 4.7.x`）、`docs/CLI_CONTRACT.md`、`skills/icost-finance/SKILL.md`、`package.json` / `package-lock.json`（`1.0.8`）、`scripts/install.sh` 与 `scripts/install-writer.sh`（默认 tag `v1.0.8`）。
+- Release `v1.0.8` 复用已校验零本机路径的 `icost-realm-writer-macos-arm64`（SHA-256 `11584df5dd30857db1e52ec54c770ce3db29049203851ed07b5c37127d761cfe`）与 `.sha256` 资产；Homebrew Tap 与内置 skill 同步至 `1.0.8`。
+
+### Verification
+
+- `npm run check`、`npm test`（242 项 Python 单元测试、26 项 Node 测试、14 项 skill 测试，1 项可选跳过）全绿。
+- 在 schema `25101000101` 的 Realm 校验副本上以 iCost `4.7.2` 元数据实测 `doctor` 通过、`reconcile` 账户余额 31/31 一致（0 mismatch）；以 `4.8.0` 元数据实测只读通过并带 warning、写入默认 `APP_VERSION_UNSUPPORTED`、设 `ICOST_ALLOW_UNTESTED_APP_VERSION=1` 放行；对 schema `26081900101` 实测硬拒绝 `SCHEMA_UNSUPPORTED`。
+- 公开仓库隐私自检零个人路径、零个人邮箱、零真实账目；`bin/icost-realm-writer` 保持 `.gitignore` 不入库，未触碰 live `default.realm` 写入。
+
 ## [1.0.7] - 2026-12-27
 
 ### Changed

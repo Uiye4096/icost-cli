@@ -941,7 +941,7 @@ def ensure_simple_record(rec, action: str, *, claim_group: list[dict] | None = N
 
 def capture(request, reader, realm_path: Path):
     if reader is _raw_capture:
-        response = _raw_capture(request, source=realm_path)
+        response = _raw_capture(request, source=realm_path, for_write=True)
     else:
         response = reader(request)
     if not isinstance(response, dict) or not isinstance(response.get('data'), dict):

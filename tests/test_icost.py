@@ -654,12 +654,138 @@ class SnapshotTests(unittest.TestCase):
 
     def tearDown(self): self.temp.cleanup()
 
-    def capture(self): return icost_reader.capture({'action': 'doctor'}, source=self.source, info_path=self.info)
+    def capture(self, **kwargs):
+        return icost_reader.capture({'action': 'doctor'}, source=self.source, info_path=self.info, **kwargs)
+
+    def set_version(self, version):
+        self.info.write_bytes(plistlib.dumps({'CFBundleShortVersionString': version}))
+
+    def reader_result(self, schema=25101000101):
+        return subprocess.CompletedProcess([], 0, json.dumps({'schemaVersion': schema, 'data': {'realmReadable': True}}), '')
 
     def test_version_mismatch_refused_before_opening_snapshot(self):
-        self.info.write_bytes(plistlib.dumps({'CFBundleShortVersionString': 'future'}))
-        with patch('icost_reader.subprocess.run') as run, self.assertRaises(icost.IcostError): self.capture()
+        self.set_version('future')
+        with patch('icost_reader.subprocess.run') as run, self.assertRaises(icost.IcostError) as error:
+            self.capture()
+        self.assertEqual(error.exception.code, 'APP_VERSION_UNSUPPORTED')
         run.assert_not_called()
+
+    def test_supported_patch_series_passes_read_and_write_without_warning(self):
+        for version in ('4.7.0', '4.7.2', '4.7.10'):
+            with self.subTest(version=version):
+                self.set_version(version)
+                for for_write in (False, True):
+                    with patch('icost_reader.subprocess.run', return_value=self.reader_result()):
+                        response = self.capture(for_write=for_write)
+                    self.assertEqual(response['meta']['appVersion'], version)
+                    self.assertEqual(response['meta']['appVersionSeries'], '4.7.x')
+                    self.assertTrue(response['meta']['appVersionTested'])
+                    self.assertNotIn('warnings', response['meta'])
+
+    def test_newer_series_with_matching_schema_allows_read_only_with_warning(self):
+        self.set_version('4.8.0')
+        with patch('icost_reader.subprocess.run', return_value=self.reader_result()):
+            response = self.capture()
+        self.assertEqual(response['meta']['appVersion'], '4.8.0')
+        self.assertEqual(response['meta']['schemaVersion'], 25101000101)
+        self.assertFalse(response['meta']['appVersionTested'])
+        warnings = response['meta']['warnings']
+        self.assertEqual(len(warnings), 1)
+        self.assertIn('4.8.0', warnings[0])
+        self.assertIn('4.7.x', warnings[0])
+        self.assertIn('read-only', warnings[0])
+
+    def test_newer_series_with_matching_schema_blocks_writes_until_opt_in(self):
+        self.set_version('4.8.0')
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('ICOST_ALLOW_UNTESTED_APP_VERSION', None)
+            with patch('icost_reader.subprocess.run') as run, self.assertRaises(icost.IcostError) as error:
+                self.capture(for_write=True)
+            self.assertEqual(error.exception.code, 'APP_VERSION_UNSUPPORTED')
+            self.assertIn('ICOST_ALLOW_UNTESTED_APP_VERSION=1', str(error.exception))
+            run.assert_not_called()
+        with patch.dict(os.environ, {'ICOST_ALLOW_UNTESTED_APP_VERSION': '1'}), \
+             patch('icost_reader.subprocess.run', return_value=self.reader_result()):
+            response = self.capture(for_write=True)
+        self.assertEqual(response['meta']['appVersion'], '4.8.0')
+        self.assertFalse(response['meta']['appVersionTested'])
+        self.assertIn('ICOST_ALLOW_UNTESTED_APP_VERSION=1', response['meta']['warnings'][0])
+
+    def test_capture_for_write_and_realm_wrapper_forward_write_policy(self):
+        self.set_version('4.8.0')
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop('ICOST_ALLOW_UNTESTED_APP_VERSION', None)
+            with self.assertRaises(icost.IcostError) as error:
+                icost_reader.capture_for_write({'action': 'writeContext'}, source=self.source, info_path=self.info)
+            self.assertEqual(error.exception.code, 'APP_VERSION_UNSUPPORTED')
+        import icost_realm
+        calls = []
+
+        def fake_raw(request, *, source, info_path=icost_reader.APP_INFO, for_write=False):
+            calls.append((request, source, for_write))
+            return {'data': {'ok': True}, 'meta': {'sourceSha256AtCapture': 'abc'},
+                    'schemaVersion': 25101000101}
+
+        with patch.object(icost_realm, '_raw_capture', fake_raw):
+            response = icost_realm.capture({'action': 'writeContext'}, fake_raw, self.source)
+        self.assertEqual(calls, [({'action': 'writeContext'}, self.source, True)])
+        self.assertTrue(response['meta']['sourceSha256AtCapture'])
+
+    def test_wrong_schema_is_rejected_for_every_version_and_opt_in(self):
+        cases = [('4.7.0', False, None), ('4.7.2', True, None), ('4.8.0', False, None),
+                 ('4.8.0', False, '1'), ('4.8.0', True, '1'), ('4.6.0', True, '1')]
+        for version, for_write, opt_in in cases:
+            with self.subTest(version=version, for_write=for_write, opt_in=opt_in):
+                self.set_version(version)
+                env = {} if opt_in is None else {'ICOST_ALLOW_UNTESTED_APP_VERSION': opt_in}
+                with patch.dict(os.environ, env, clear=False):
+                    if opt_in is None:
+                        os.environ.pop('ICOST_ALLOW_UNTESTED_APP_VERSION', None)
+                    with patch('icost_reader.subprocess.run', return_value=self.reader_result(99)), \
+                         self.assertRaises(icost.IcostError) as error:
+                        self.capture(for_write=for_write)
+                self.assertEqual(error.exception.code, 'SCHEMA_UNSUPPORTED')
+        self.set_version('future')
+        with patch('icost_reader.subprocess.run', return_value=self.reader_result(99)), \
+             self.assertRaises(icost.IcostError) as error:
+            self.capture()
+        self.assertEqual(error.exception.code, 'APP_VERSION_UNSUPPORTED')
+
+    def test_record_confirm_selects_write_capture(self):
+        opts = icost.parser().parse_args(['record', 'add', '--book', 'b', '--category', 'c',
+                                          '--amount', '1.00', '--request-id', 'r1', '--confirm'])
+        seen = []
+
+        def fake_read(request):
+            return {'data': {}}
+
+        def fake_write(request):
+            seen.append(request)
+            raise icost.IcostError('APP_VERSION_UNSUPPORTED', 'write capture selected')
+
+        with patch.object(icost, 'capture', fake_read), patch.object(icost, 'capture_for_write', fake_write):
+            with self.assertRaises(icost.IcostError) as error:
+                icost.execute(opts, icost.capture, lambda url: None, self.root / 'state')
+        self.assertEqual(error.exception.code, 'APP_VERSION_UNSUPPORTED')
+        self.assertEqual(len(seen), 1)
+
+    def test_doctor_surfaces_version_warning_and_policy(self):
+        warning = 'iCost 4.8.0 is outside the validated 4.7.x series; read-only access allowed'
+
+        def fake_reader(request):
+            self.assertEqual(request, {'action': 'doctor'})
+            return {'data': {'realmReadable': True},
+                    'meta': {'appVersion': '4.8.0', 'appVersionTested': False,
+                             'schemaVersion': 25101000101, 'warnings': [warning]},
+                    'schemaVersion': 25101000101}
+
+        with patch('icost.capture', fake_reader), redirect_stdout(io.StringIO()) as out:
+            code = icost.main(['doctor', '--json'], opener=lambda url: None, directory=self.root / 'state')
+        payload = json.loads(out.getvalue())
+        self.assertEqual((code, payload['status']), (0, 'ok'))
+        self.assertEqual(payload['meta']['warnings'], [warning])
+        self.assertEqual(payload['data']['appVersionPolicy']['validatedSeries'], '4.7.x')
+        self.assertEqual(payload['data']['appVersionPolicy']['schemaVersion'], 25101000101)
 
     def test_source_and_copy_must_match(self):
         with patch('icost_reader.digest', side_effect=['a', 'b']), self.assertRaises(icost.IcostError): self.capture()
