@@ -1,9 +1,10 @@
-// icost-realm-writer — Realm Core 13.22.0 Object Store C API writer for iCost 4.7.0.
+// icost-realm-writer — Realm Core 13.22.0 Object Store C API writer for iCost 4.7.x / 4.8.x.
 //
 // Built from the official realm-core v13.22.0 source (Sync=OFF, arm64) with
-// format-upgrade disabled, format 23 / schema 25101000101 asserted before and
-// after every transaction.  It is the only component that opens the iCost
-// Realm for writing; Python (icost_realm.py) owns all policy decisions.
+// format-upgrade disabled, format 23 / schema {25101000101, 26081900101}
+// asserted before and after every transaction.  It is the only component that
+// opens the iCost Realm for writing; Python (icost_realm.py) owns all policy
+// decisions.
 //
 // Commands:
 //   info    <realm_path>
@@ -72,7 +73,15 @@
 namespace {
 
 constexpr int kExpectedFormat = 23;
-constexpr uint64_t kExpectedSchema = 25101000101ULL;
+// iCost 4.7.x (25101000101) and iCost 4.8.x (26081900101) share format 23 and
+// all 25 business tables; 4.8.x only adds optional ICAssetSortModel.regularAccountingIDs.
+constexpr uint64_t kSupportedSchema47 = 25101000101ULL;
+constexpr uint64_t kSupportedSchema48 = 26081900101ULL;
+
+bool is_supported_schema(uint64_t schema)
+{
+    return schema == kSupportedSchema47 || schema == kSupportedSchema48;
+}
 
 [[noreturn]] void die(const std::string& code, const std::string& msg)
 {
@@ -384,7 +393,9 @@ void verify_schema(realm_t* realm, uint64_t& out_schema, int& out_format)
     out_format = realm::_impl::GroupFriend::get_file_format_version(g);
     out_schema = realm::ObjectStore::get_schema_version(g);
     if (out_format != kExpectedFormat) die("FORMAT_UNSUPPORTED", "opened format is not 23");
-    if (out_schema != kExpectedSchema) die("SCHEMA_UNSUPPORTED", "opened schema is not 25101000101");
+    if (!is_supported_schema(out_schema)) {
+        die("SCHEMA_UNSUPPORTED", "opened schema is not one of 25101000101, 26081900101");
+    }
 }
 
 enum class VKind { NUL, STR, INT, DOUBLE, BOOL, BIN };
@@ -522,7 +533,7 @@ int cmd_info(const std::string& path)
 
     realm::Group g(path);
     uint64_t schema = realm::ObjectStore::get_schema_version(g);
-    if (schema != kExpectedSchema) die("SCHEMA_UNSUPPORTED", "unexpected schema version");
+    if (!is_supported_schema(schema)) die("SCHEMA_UNSUPPORTED", "unexpected schema version");
 
     std::ostringstream out;
     out << "{\"ok\":true,\"path\":\"" << json_escape(path) << "\",";
@@ -554,7 +565,7 @@ int cmd_dump(const std::string& path, const std::string& out_path)
 
     realm::Group g(path);
     uint64_t schema = realm::ObjectStore::get_schema_version(g);
-    if (schema != kExpectedSchema) die("SCHEMA_UNSUPPORTED", "unexpected schema version");
+    if (!is_supported_schema(schema)) die("SCHEMA_UNSUPPORTED", "unexpected schema version");
 
     std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
     if (!ofs) die("IO_ERROR", "cannot open dump output");

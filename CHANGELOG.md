@@ -6,6 +6,32 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.1.0] - 2026-12-27
+
+### Added
+
+- **内置更新机制 `icost update`（`--check` / `--json`）**（`src/icost_update.py`、`src/icost.py`）：
+  - 自动识别当前安装方式：`homebrew`（项目根位于 Homebrew Cellar，如 `/opt/homebrew/Cellar/icost-cli/` 或 `/usr/local/Cellar/icost-cli/`）执行 `brew update && brew upgrade Uiye4096/tap/icost-cli`；`git`（`install.sh` / `git clone` 检出，存在 `.git`）依次执行 `git fetch --tags origin` → 工作树干净检查（脏则拒绝 `GIT_WORKTREE_DIRTY`）→ detached HEAD 时先 `git checkout main` → `git pull --ff-only origin main` → `REALM_DISABLE_ANALYTICS=1 npm install --omit=dev --no-audit --no-fund` → `./scripts/install-writer.sh --tag <latest>`；无法识别时返回 `UPDATE_METHOD_UNKNOWN` 并给出一行重装命令。
+  - `--check` 仅通过 GitHub Releases API `https://api.github.com/repos/Uiye4096/icost-cli/releases/latest` 比较 `package.json` 版本与最新正式 tag，返回结构化 JSON：`currentVersion`、`latestVersion`、`latestTag`、`updateAvailable`、`installMethod`、`installPath`、`releaseUrl`、`publishedAt`、`releaseSource`、`recommendedCommand`、`checkedAt`（同时位于 `data` 与顶层）。支持 `GITHUB_TOKEN` / `GH_TOKEN` 认证；匿名 API 触发 403/429 限流时自动回退解析 `https://github.com/Uiye4096/icost-cli/releases/latest` 的 302 `Location`（`releaseSource: "web-redirect"`）；拒绝 draft / prerelease / 非法 tag（`UPDATE_CHECK_FAILED`）。
+- **`icost doctor --check-update`**：`icost doctor` 默认保持 100% 离线、秒返不联网；仅显式传入 `--check-update` 时查询最新 Release，并在 `data.update` 附上检查结果与 `advice` 更新建议；检查失败时 `doctor` 仍返回 `status=ok` 并带 `data.update:{checked:false,error,advice}`。
+- **原生支持 iCost 4.8.0（Realm schema `26081900101`）**：以只读临时副本对比 4.7.0（`25101000101`）与 4.8.0（`26081900101`）完整 25 表 schema——表清单、主键、fileFormat 23 与既有字段类型完全一致，4.8.0 仅在 `ICAssetSortModel` 新增可选二进制列 `regularAccountingIDs`（`data?`，当前账本全部为 `null`）。Python 读取器、Node `realm-reader.cjs`、`icost_realm.py` 与 C++ 写引擎（`native/realm_writer.cpp`）同时接受 `{25101000101, 26081900101}`；`realm-reader.cjs` 额外校验该可选列存在时必须为 `data` 类型。`native/realm_writer.cpp` 已按零路径 ARM64 方式重编（`scripts/build_realm_writer.sh`，`strip -x`），本机 `bin/icost-realm-writer` 与 Release 资产同步更新（SHA-256 `f9f0069feffd23bccec79775fef0772c35fe33895a7135aa0a68264f42d8d28f`）。
+
+### Changed
+
+- **版本与 schema 兼容策略升级（v1.1.0）**（`src/icost_reader.py`、`src/icost.py`、`src/realm-reader.cjs`、`src/icost_realm.py`）：
+  - 完全验证的 App 版本系列扩展为 iCost `4.7.x` 与 `4.8.x`（`^4\.(?:7|8)(?:\.\d+)*$`）：两者只读与写入均直接放行、无 warning；`meta.appVersionSeries` 返回实际匹配系列（`4.7.x` / `4.8.x`），`appVersionTested=true`。
+  - 其他未实测合法版本（如 `4.9.x`）在 schema 属于支持集合时只读放行并附 `meta.warnings`，写入默认 `APP_VERSION_UNSUPPORTED`，显式 `ICOST_ALLOW_UNTESTED_APP_VERSION=1` 后放行；schema 不在 `{25101000101, 26081900101}` 内一律硬拒绝 `SCHEMA_UNSUPPORTED`。
+  - `doctor.data.appVersionPolicy` 增加 `schemaVersions`、`updateCommand`，`schemaVersion` 更新为最新基线 `26081900101`；`writePolicy.directRealmWrites` 增加 `schemaVersions`。
+  - **不兼容报错联动升级**：`APP_VERSION_UNSUPPORTED` / `SCHEMA_UNSUPPORTED` 错误及未实测版本 warning 现在先引导运行 `icost update`（或 `brew upgrade Uiye4096/tap/icost-cli`）升级到最新版；若已是最新，再前往 `https://github.com/Uiye4096/icost-cli/issues` 反馈 `icost doctor --json` 与版本号。
+- `README.md`、`docs/CLI_CONTRACT.md`（新增「更新机制（v1.1.0）」章节）、`docs/AGENTS.md`、`skills/icost-finance/SKILL.md`、`package.json` / `package-lock.json`（`1.1.0`）、`scripts/install.sh` 与 `scripts/install-writer.sh`（默认 tag `v1.1.0`）同步更新；新增测试 `tests/test_update.py`，`tests/test_icost.py` / `tests/test_realm-reader.cjs` 补齐 4.7.x + 4.8.x schema 与更新机制用例，克隆集成测试适配双 schema。
+
+### Verification
+
+- `npm run check`、`npm test` 全绿：271 项 Python 单元测试、28 项 Node 测试、14 项 skill 测试（1 项可选跳过）。
+- 本机 iCost 4.8.0 / schema `26081900101` 实测只读：`./bin/icost doctor --json` 返回 `status=ok`、`appVersion=4.8.0`、`appVersionTested=true`、`schemaVersion=26081900101`、`modelsCount=25`、`realmVersion=20.2.0`；`./bin/icost reconcile --json` 账户余额 32/32 一致（0 mismatch），分期/报销/退款/手续费等完整性检查无新增异常；`./bin/icost update --check --json` 与 `./bin/icost doctor --check-update --json` 返回结构化结果（匿名 API 触发 403 时成功回退 web redirect）。
+- 在 live 4.8.0 临时副本（只读复制，不写 live）上运行隔离克隆集成：`test_v04_clone_integration`（3 项：record edit/delete、account rename/balance-adjust、cancelled-claim/fromAccountId 编辑）、`test_v05_clone_integration`（跨币种）、`test_v09_clone_integration`（退款/优惠/手续费/预算/账本/批量 + reconcile 零差额）全部通过；写引擎 `info`/`dump` 与事务读写均确认 schema 保持 `26081900101`、fileFormat 23。`test_v06/v07/v08/v10/v11_clone_integration` 依赖旧专用 fixture（固定测试账本/账户 pKey），当前 live 账本无该 fixture，需在含 fixture 的克隆底库上运行。
+- 公开仓库隐私自检零个人路径、零个人邮箱、零真实账目；`bin/icost-realm-writer` 保持 `.gitignore` 不入库（重编后 `strings` 检查本机路径为 0，大小 3,920,336 字节，已附 `.sha256` 资产）；未触碰 live `default.realm` 写入。
+
 ## [1.0.8] - 2026-12-27
 
 ### Fixed

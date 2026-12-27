@@ -387,7 +387,8 @@ class V04Tests(unittest.TestCase):
         self.assertTrue(policy['requiresConfirmation'])
         self.assertEqual(policy['directRealmWriteVerification'], 'live-verified-dedicated-test-account-and-poc-book')
         realm = policy['directRealmWrites']
-        self.assertEqual((realm['fileFormat'], realm['schemaVersion']), (23, 25101000101))
+        self.assertEqual((realm['fileFormat'], realm['schemaVersion']), (23, 26081900101))
+        self.assertEqual(realm['schemaVersions'], [25101000101, 26081900101])
         self.assertEqual(realm['defaultMode'], 'dry-run')
         self.assertTrue(realm['preWriteFullDataBackup'])
         self.assertTrue(realm['formatUpgradeDisabled'])

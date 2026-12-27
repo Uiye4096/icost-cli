@@ -671,52 +671,70 @@ class SnapshotTests(unittest.TestCase):
         run.assert_not_called()
 
     def test_supported_patch_series_passes_read_and_write_without_warning(self):
-        for version in ('4.7.0', '4.7.2', '4.7.10'):
+        for version, series, schema in (('4.7.0', '4.7.x', 25101000101), ('4.7.2', '4.7.x', 25101000101),
+                                        ('4.7.10', '4.7.x', 25101000101), ('4.8.0', '4.8.x', 26081900101),
+                                        ('4.8.3', '4.8.x', 26081900101)):
             with self.subTest(version=version):
                 self.set_version(version)
                 for for_write in (False, True):
-                    with patch('icost_reader.subprocess.run', return_value=self.reader_result()):
+                    with patch('icost_reader.subprocess.run', return_value=self.reader_result(schema)):
                         response = self.capture(for_write=for_write)
                     self.assertEqual(response['meta']['appVersion'], version)
-                    self.assertEqual(response['meta']['appVersionSeries'], '4.7.x')
+                    self.assertEqual(response['meta']['appVersionSeries'], series)
+                    self.assertEqual(response['meta']['schemaVersion'], schema)
                     self.assertTrue(response['meta']['appVersionTested'])
                     self.assertNotIn('warnings', response['meta'])
 
+    def test_both_supported_schemas_pass_for_both_series(self):
+        for version, schema in (('4.7.0', 25101000101), ('4.7.2', 26081900101),
+                                ('4.8.0', 25101000101), ('4.8.0', 26081900101)):
+            with self.subTest(version=version, schema=schema):
+                self.set_version(version)
+                with patch('icost_reader.subprocess.run', return_value=self.reader_result(schema)):
+                    response = self.capture(for_write=True)
+                self.assertEqual(response['meta']['schemaVersion'], schema)
+                self.assertNotIn('warnings', response['meta'])
+
     def test_newer_series_with_matching_schema_allows_read_only_with_warning(self):
-        self.set_version('4.8.0')
-        with patch('icost_reader.subprocess.run', return_value=self.reader_result()):
+        self.set_version('4.9.0')
+        with patch('icost_reader.subprocess.run', return_value=self.reader_result(26081900101)):
             response = self.capture()
-        self.assertEqual(response['meta']['appVersion'], '4.8.0')
-        self.assertEqual(response['meta']['schemaVersion'], 25101000101)
+        self.assertEqual(response['meta']['appVersion'], '4.9.0')
+        self.assertEqual(response['meta']['appVersionSeries'], '4.9.x')
+        self.assertEqual(response['meta']['schemaVersion'], 26081900101)
         self.assertFalse(response['meta']['appVersionTested'])
         warnings = response['meta']['warnings']
         self.assertEqual(len(warnings), 1)
-        self.assertIn('4.8.0', warnings[0])
-        self.assertIn('4.7.x', warnings[0])
+        self.assertIn('4.9.0', warnings[0])
+        self.assertIn('4.7.x, 4.8.x', warnings[0])
         self.assertIn('read-only', warnings[0])
+        self.assertIn('icost update', warnings[0])
+        self.assertIn('brew upgrade Uiye4096/tap/icost-cli', warnings[0])
         self.assertIn('https://github.com/Uiye4096/icost-cli/issues', warnings[0])
         self.assertIn('icost doctor --json', warnings[0])
 
     def test_newer_series_with_matching_schema_blocks_writes_until_opt_in(self):
-        self.set_version('4.8.0')
+        self.set_version('4.9.0')
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop('ICOST_ALLOW_UNTESTED_APP_VERSION', None)
             with patch('icost_reader.subprocess.run') as run, self.assertRaises(icost.IcostError) as error:
                 self.capture(for_write=True)
             self.assertEqual(error.exception.code, 'APP_VERSION_UNSUPPORTED')
             self.assertIn('ICOST_ALLOW_UNTESTED_APP_VERSION=1', str(error.exception))
+            self.assertIn('icost update', str(error.exception))
+            self.assertIn('brew upgrade Uiye4096/tap/icost-cli', str(error.exception))
             self.assertIn('https://github.com/Uiye4096/icost-cli/issues', str(error.exception))
             self.assertIn('icost doctor --json', str(error.exception))
             run.assert_not_called()
         with patch.dict(os.environ, {'ICOST_ALLOW_UNTESTED_APP_VERSION': '1'}), \
-             patch('icost_reader.subprocess.run', return_value=self.reader_result()):
+             patch('icost_reader.subprocess.run', return_value=self.reader_result(26081900101)):
             response = self.capture(for_write=True)
-        self.assertEqual(response['meta']['appVersion'], '4.8.0')
+        self.assertEqual(response['meta']['appVersion'], '4.9.0')
         self.assertFalse(response['meta']['appVersionTested'])
         self.assertIn('ICOST_ALLOW_UNTESTED_APP_VERSION=1', response['meta']['warnings'][0])
 
     def test_capture_for_write_and_realm_wrapper_forward_write_policy(self):
-        self.set_version('4.8.0')
+        self.set_version('4.9.0')
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop('ICOST_ALLOW_UNTESTED_APP_VERSION', None)
             with self.assertRaises(icost.IcostError) as error:
@@ -737,7 +755,8 @@ class SnapshotTests(unittest.TestCase):
 
     def test_wrong_schema_is_rejected_for_every_version_and_opt_in(self):
         cases = [('4.7.0', False, None), ('4.7.2', True, None), ('4.8.0', False, None),
-                 ('4.8.0', False, '1'), ('4.8.0', True, '1'), ('4.6.0', True, '1')]
+                 ('4.8.0', False, '1'), ('4.8.0', True, '1'), ('4.9.0', False, None),
+                 ('4.9.0', True, '1'), ('4.6.0', True, '1')]
         for version, for_write, opt_in in cases:
             with self.subTest(version=version, for_write=for_write, opt_in=opt_in):
                 self.set_version(version)
@@ -749,6 +768,7 @@ class SnapshotTests(unittest.TestCase):
                          self.assertRaises(icost.IcostError) as error:
                         self.capture(for_write=for_write)
                 self.assertEqual(error.exception.code, 'SCHEMA_UNSUPPORTED')
+                self.assertIn('icost update', str(error.exception))
         self.set_version('future')
         with patch('icost_reader.subprocess.run', return_value=self.reader_result(99)), \
              self.assertRaises(icost.IcostError) as error:
@@ -779,36 +799,112 @@ class SnapshotTests(unittest.TestCase):
              self.assertRaises(icost.IcostError) as error:
             self.capture()
         self.assertEqual(error.exception.code, 'SCHEMA_UNSUPPORTED')
+        self.assertIn('icost update', str(error.exception))
+        self.assertIn('brew upgrade Uiye4096/tap/icost-cli', str(error.exception))
         self.assertIn('https://github.com/Uiye4096/icost-cli/issues', str(error.exception))
         self.assertIn('icost doctor --json', str(error.exception))
 
         def failing_reader(request):
-            raise icost.IcostError('SCHEMA_UNSUPPORTED', 'opened schema is not 25101000101')
+            raise icost.IcostError('SCHEMA_UNSUPPORTED', 'opened schema is not one of 25101000101, 26081900101')
 
         with patch('icost.capture', failing_reader), redirect_stdout(io.StringIO()) as out:
             code = icost.main(['doctor', '--json'], opener=lambda url: None, directory=self.root / 'state')
         payload = json.loads(out.getvalue())
         self.assertEqual((code, payload['code']), (1, 'SCHEMA_UNSUPPORTED'))
         self.assertEqual(payload['message'].count('https://github.com/Uiye4096/icost-cli/issues'), 1)
+        self.assertIn('icost update', payload['message'])
         self.assertIn('icost doctor --json', payload['message'])
 
     def test_doctor_surfaces_version_warning_and_policy(self):
-        warning = 'iCost 4.8.0 is outside the validated 4.7.x series; read-only access allowed'
+        warning = 'iCost 4.9.0 is outside the validated 4.7.x, 4.8.x series; read-only access allowed'
 
         def fake_reader(request):
             self.assertEqual(request, {'action': 'doctor'})
             return {'data': {'realmReadable': True},
-                    'meta': {'appVersion': '4.8.0', 'appVersionTested': False,
-                             'schemaVersion': 25101000101, 'warnings': [warning]},
-                    'schemaVersion': 25101000101}
+                    'meta': {'appVersion': '4.9.0', 'appVersionTested': False,
+                             'schemaVersion': 26081900101, 'warnings': [warning]},
+                    'schemaVersion': 26081900101}
 
         with patch('icost.capture', fake_reader), redirect_stdout(io.StringIO()) as out:
             code = icost.main(['doctor', '--json'], opener=lambda url: None, directory=self.root / 'state')
         payload = json.loads(out.getvalue())
         self.assertEqual((code, payload['status']), (0, 'ok'))
         self.assertEqual(payload['meta']['warnings'], [warning])
-        self.assertEqual(payload['data']['appVersionPolicy']['validatedSeries'], '4.7.x')
-        self.assertEqual(payload['data']['appVersionPolicy']['schemaVersion'], 25101000101)
+        policy = payload['data']['appVersionPolicy']
+        self.assertEqual(policy['validatedSeries'], '4.7.x, 4.8.x')
+        self.assertEqual(policy['schemaVersion'], 26081900101)
+        self.assertEqual(policy['schemaVersions'], [25101000101, 26081900101])
+        self.assertEqual(policy['updateCommand'], 'icost update')
+        direct = payload['data']['writePolicy']['directRealmWrites']
+        self.assertEqual((direct['fileFormat'], direct['schemaVersion']), (23, 26081900101))
+        self.assertEqual(direct['schemaVersions'], [25101000101, 26081900101])
+        self.assertNotIn('update', payload['data'])
+
+    def test_doctor_without_check_update_stays_offline(self):
+        def fake_reader(request):
+            return {'data': {'realmReadable': True},
+                    'meta': {'appVersion': '4.8.0', 'appVersionTested': True,
+                             'schemaVersion': 26081900101},
+                    'schemaVersion': 26081900101}
+
+        with patch('icost.capture', fake_reader), \
+             patch('icost_update.check_for_update', side_effect=AssertionError('doctor must stay offline')) as check, \
+             redirect_stdout(io.StringIO()) as out:
+            code = icost.main(['doctor', '--json'], opener=lambda url: None, directory=self.root / 'state')
+        payload = json.loads(out.getvalue())
+        self.assertEqual((code, payload['status']), (0, 'ok'))
+        check.assert_not_called()
+        self.assertNotIn('update', payload['data'])
+
+    def test_doctor_check_update_appends_update_advice(self):
+        info = {'currentVersion': '1.0.8', 'latestVersion': '1.1.0', 'latestTag': 'v1.1.0',
+                'updateAvailable': True, 'installMethod': 'homebrew', 'installPath': '/opt/homebrew/Cellar/icost-cli/1.0.8/libexec',
+                'releaseUrl': 'https://github.com/Uiye4096/icost-cli/releases/tag/v1.1.0',
+                'publishedAt': None, 'releaseSource': 'api',
+                'recommendedCommand': 'brew update && brew upgrade Uiye4096/tap/icost-cli',
+                'checkedAt': '2026-12-27T00:00:00+00:00'}
+
+        def fake_reader(request):
+            return {'data': {'realmReadable': True},
+                    'meta': {'appVersion': '4.8.0', 'appVersionTested': True,
+                             'schemaVersion': 26081900101},
+                    'schemaVersion': 26081900101}
+
+        with patch('icost.capture', fake_reader), \
+             patch('icost_update.check_for_update', return_value=dict(info)) as check, \
+             redirect_stdout(io.StringIO()) as out:
+            code = icost.main(['doctor', '--check-update', '--json'], opener=lambda url: None,
+                              directory=self.root / 'state')
+        payload = json.loads(out.getvalue())
+        self.assertEqual((code, payload['status']), (0, 'ok'))
+        check.assert_called_once_with()
+        update = payload['data']['update']
+        self.assertTrue(update['checked'])
+        self.assertTrue(update['updateAvailable'])
+        self.assertEqual(update['latestVersion'], '1.1.0')
+        self.assertEqual(update['recommendedCommand'], 'brew update && brew upgrade Uiye4096/tap/icost-cli')
+        self.assertIn('1.0.8 -> 1.1.0', update['advice'])
+        self.assertIn('brew update && brew upgrade Uiye4096/tap/icost-cli', update['advice'])
+
+    def test_doctor_check_update_network_failure_keeps_doctor_ok(self):
+        def fake_reader(request):
+            return {'data': {'realmReadable': True},
+                    'meta': {'appVersion': '4.8.0', 'appVersionTested': True,
+                             'schemaVersion': 26081900101},
+                    'schemaVersion': 26081900101}
+
+        failure = icost.IcostError('UPDATE_CHECK_FAILED', 'GitHub Releases API returned HTTP 403')
+        with patch('icost.capture', fake_reader), \
+             patch('icost_update.check_for_update', side_effect=failure), \
+             redirect_stdout(io.StringIO()) as out:
+            code = icost.main(['doctor', '--check-update', '--json'], opener=lambda url: None,
+                              directory=self.root / 'state')
+        payload = json.loads(out.getvalue())
+        self.assertEqual((code, payload['status']), (0, 'ok'))
+        update = payload['data']['update']
+        self.assertFalse(update['checked'])
+        self.assertEqual(update['error']['code'], 'UPDATE_CHECK_FAILED')
+        self.assertIn('Could not check for updates', update['advice'])
 
     def test_source_and_copy_must_match(self):
         with patch('icost_reader.digest', side_effect=['a', 'b']), self.assertRaises(icost.IcostError): self.capture()

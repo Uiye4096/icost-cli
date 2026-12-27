@@ -15,17 +15,23 @@ import tempfile
 ROOT = Path(__file__).resolve().parent.parent
 APP_INFO = Path('/Applications/iCost.app/Contents/Info.plist')
 LIVE_REALM = Path.home() / 'Library/Containers/com.gostraight.smallAccountBook/Data/Library/Application Support/default.realm'
-SUPPORTED_APP = '4.7.0'  # baseline patch of the fully validated 4.7.x series
-SUPPORTED_APP_SERIES = '4.7.x'
-SUPPORTED_SCHEMA = 25101000101
+SUPPORTED_APP = '4.8.0'  # latest fully validated baseline of the 4.7.x / 4.8.x series
+SUPPORTED_APP_SERIES = '4.7.x, 4.8.x'
+SUPPORTED_SCHEMAS = (25101000101, 26081900101)  # iCost 4.7.x and 4.8.x share fileFormat 23
+SUPPORTED_SCHEMA = SUPPORTED_SCHEMAS[-1]
 ALLOW_UNTESTED_APP_ENV = 'ICOST_ALLOW_UNTESTED_APP_VERSION'
 ISSUES_URL = 'https://github.com/Uiye4096/icost-cli/issues'
+UPDATE_COMMAND = 'icost update'
+HOMEBREW_UPGRADE_COMMAND = 'brew upgrade Uiye4096/tap/icost-cli'
+UPDATE_HINT = f'Try `{UPDATE_COMMAND}` (or `{HOMEBREW_UPGRADE_COMMAND}`) first to upgrade to the latest version.'
 ISSUE_FEEDBACK_GUIDANCE = (
-    'Please report your iCost version and the output of `icost doctor --json` at '
-    f'{ISSUES_URL} so support can be added.'
+    f'{UPDATE_HINT} If you are already on the latest version, please report your iCost version and '
+    f'the output of `icost doctor --json` at {ISSUES_URL}.'
 )
-TESTED_APP_VERSION = re.compile(r'4\.7(?:\.\d+)*')
+TESTED_APP_VERSION = re.compile(r'4\.(?:7|8)(?:\.\d+)*')
+APP_SERIES = re.compile(r'(\d+\.\d+)(?:\.\d+)*')
 RECOGNIZED_APP_VERSION = re.compile(r'\d+\.\d+(?:\.\d+)*')
+SUPPORTED_SCHEMA_TEXT = ' or '.join(str(schema) for schema in SUPPORTED_SCHEMAS)
 
 
 class IcostError(Exception):
@@ -40,8 +46,17 @@ def digest(path: Path) -> str:
 
 
 def is_tested_app_version(version: str) -> bool:
-    """The 4.7.x patch series is the fully validated iCost line."""
+    """The iCost 4.7.x and 4.8.x series are the fully validated lines."""
     return bool(TESTED_APP_VERSION.fullmatch(version))
+
+
+def is_supported_schema(schema) -> bool:
+    return isinstance(schema, int) and not isinstance(schema, bool) and schema in SUPPORTED_SCHEMAS
+
+
+def app_series(version: str) -> str | None:
+    match = APP_SERIES.fullmatch(version)
+    return f'{match.group(1)}.x' if match else None
 
 
 def untested_app_version_allowed() -> bool:
@@ -58,13 +73,13 @@ def app_version(info_path: Path = APP_INFO, *, for_write: bool = False) -> str:
         return version
     if not RECOGNIZED_APP_VERSION.fullmatch(version):
         raise IcostError('APP_VERSION_UNSUPPORTED',
-                         f'Validated series is {SUPPORTED_APP_SERIES}; found unrecognized version {version!r}. '
+                         f'Validated series are {SUPPORTED_APP_SERIES}; found unrecognized version {version!r}. '
                          + ISSUE_FEEDBACK_GUIDANCE)
     if for_write and not untested_app_version_allowed():
         raise IcostError('APP_VERSION_UNSUPPORTED',
                          f'iCost {version} is outside the validated {SUPPORTED_APP_SERIES} series; '
                          f'write commands require {SUPPORTED_APP_SERIES} or {ALLOW_UNTESTED_APP_ENV}=1 '
-                         f'(Realm schema {SUPPORTED_SCHEMA} is still enforced). ' + ISSUE_FEEDBACK_GUIDANCE)
+                         f'(Realm schema {SUPPORTED_SCHEMA_TEXT} is still enforced). ' + ISSUE_FEEDBACK_GUIDANCE)
     return version
 
 
@@ -74,9 +89,9 @@ def version_warnings(version: str, *, for_write: bool = False) -> list[str]:
     if for_write:
         return [f'iCost {version} is outside the validated {SUPPORTED_APP_SERIES} series; '
                 f'writes allowed only because {ALLOW_UNTESTED_APP_ENV}=1 and the Realm schema '
-                f'({SUPPORTED_SCHEMA}) matched. ' + ISSUE_FEEDBACK_GUIDANCE]
+                f'({SUPPORTED_SCHEMA_TEXT}) matched. ' + ISSUE_FEEDBACK_GUIDANCE]
     return [f'iCost {version} is outside the validated {SUPPORTED_APP_SERIES} series; '
-            f'read-only access allowed because the Realm schema ({SUPPORTED_SCHEMA}) matched. '
+            f'read-only access allowed because the Realm schema ({SUPPORTED_SCHEMA_TEXT}) matched. '
             + ISSUE_FEEDBACK_GUIDANCE]
 
 
@@ -117,14 +132,14 @@ def capture(request: dict, *, source: Path = LIVE_REALM,
             raise IcostError('INVALID_READER_OUTPUT', 'Reader did not return valid JSON') from error
         if not isinstance(response, dict) or not isinstance(response.get('data'), dict):
             raise IcostError('INVALID_READER_OUTPUT', 'Reader response must contain an object data field')
-        if response.get('schemaVersion') != SUPPORTED_SCHEMA:
+        if not is_supported_schema(response.get('schemaVersion')):
             raise IcostError('SCHEMA_UNSUPPORTED',
                              f'Reader returned unvalidated schema {response.get("schemaVersion")!r}; '
-                             f'expected {SUPPORTED_SCHEMA}. ' + ISSUE_FEEDBACK_GUIDANCE)
+                             f'expected {SUPPORTED_SCHEMA_TEXT}. ' + ISSUE_FEEDBACK_GUIDANCE)
     changed_after = before != digest(source)
     response['meta'] = {
         'appVersion': version,
-        'appVersionSeries': SUPPORTED_APP_SERIES,
+        'appVersionSeries': app_series(version),
         'appVersionTested': is_tested_app_version(version),
         'schemaVersion': response.pop('schemaVersion'),
         'capturedAt': captured_at,

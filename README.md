@@ -4,11 +4,11 @@
 
 **面向 AI Agent 与终端用户的 macOS iCost 本地账本 CLI**
 
-完整覆盖 iCost 4.7.x 全部 25 张 Realm 表 · 默认预演 · 受控单事务写入 · 新鲜读回核对 · 全程 JSON
+完整覆盖 iCost 4.7.x / 4.8.x 全部 25 张 Realm 表 · 默认预演 · 受控单事务写入 · 新鲜读回核对 · 全程 JSON
 
 [![Latest Release](https://img.shields.io/github/v/release/Uiye4096/icost-cli?style=flat-square&label=release&color=1f6feb)](https://github.com/Uiye4096/icost-cli/releases/latest)
 [![Platform](https://img.shields.io/badge/platform-macOS%20Apple%20Silicon-000000?style=flat-square&logo=apple&logoColor=white)](#前提条件)
-[![iCost](https://img.shields.io/badge/iCost-4.7.x-2ea44f?style=flat-square)](#前提条件)
+[![iCost](https://img.shields.io/badge/iCost-4.7.x%20%2F%204.8.x-2ea44f?style=flat-square)](#前提条件)
 [![Realm Tables](https://img.shields.io/badge/Realm%20tables-25%2F25-8957e5?style=flat-square)](docs/V10_COMPLETE_COVERAGE.md)
 [![License](https://img.shields.io/badge/license-MITNC--1.0-blue?style=flat-square)](LICENSE)
 
@@ -16,11 +16,11 @@
 
 </div>
 
-> 当前版本 **v1.0.8**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前版本 **v1.1.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 前提条件
 
-- **macOS Apple Silicon + iCost 4.7.x**：CLI 与原生写引擎针对 macOS arm64 开发验证；以 Realm schema `25101000101` 为核心安全底线——`4.7.x` 补丁系列（4.7.0、4.7.1、4.7.2…）完全放行；更高版本（如 4.8.x）若 schema 仍为 `25101000101`，只读命令放行并在 `meta.warnings` 提示未完整实测，写入命令默认拒绝（需显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`）；schema 不匹配时一律硬拒绝 `SCHEMA_UNSUPPORTED`；遇到未适配版本时，错误/提示会引导前往 [GitHub Issues](https://github.com/Uiye4096/icost-cli/issues) 反馈 iCost 版本号与 `icost doctor --json` 输出。
+- **macOS Apple Silicon + iCost 4.7.x / 4.8.x**：CLI 与原生写引擎针对 macOS arm64 开发验证；完整支持 iCost `4.7.x`（Realm schema `25101000101`）与 `4.8.x`（schema `26081900101`，与 4.7.x 共用 fileFormat 23 与全部 25 张表，仅新增可选字段 `ICAssetSortModel.regularAccountingIDs`）。`4.7.x` / `4.8.x` 补丁系列读写均直接放行；其他未实测版本（如 `4.9.x`）在 schema 属于上述两者时只读放行并在 `meta.warnings` 提示，写入命令默认拒绝（需显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`）；schema 不在支持集合内一律硬拒绝 `SCHEMA_UNSUPPORTED`。遇到未适配版本时，错误/提示会先引导运行 `icost update`（或 `brew upgrade Uiye4096/tap/icost-cli`）升级；若已是最新，再前往 [GitHub Issues](https://github.com/Uiye4096/icost-cli/issues) 反馈 iCost 版本号与 `icost doctor --json` 输出。
 - **只读不限免费版，多端同步需 iCost Pro**：本地查询与记账不要求 Pro；CLI 不直接访问 iCloud，多设备同步由 iCost App 经 CloudKit 完成。
 - **运行依赖**：Node.js（建议 24.x）与 Python 3.11+；Homebrew 与一行脚本会自动处理依赖与写引擎。
 
@@ -43,6 +43,16 @@ curl -fsSL https://raw.githubusercontent.com/Uiye4096/icost-cli/main/scripts/ins
 ```sh
 icost doctor --json
 ```
+
+升级到最新版（自动识别 Homebrew 或 `install.sh` / `git clone` 安装方式）：
+
+```sh
+icost update --check   # 仅检查是否有新版（不安装）
+icost update           # 升级并安装对应的预编译写引擎
+icost doctor --check-update --json   # 自检时顺带检查更新（默认 doctor 完全离线）
+```
+
+Homebrew 用户也可直接运行 `brew update && brew upgrade Uiye4096/tap/icost-cli`。
 
 手动安装步骤与从源码编译写引擎：见 [scripts/install.sh](scripts/install.sh) 与 [scripts/build_realm_writer.sh](scripts/build_realm_writer.sh)。
 
@@ -77,6 +87,7 @@ flowchart LR
 | 查询记录（`[from,to)`） | `icost records list --book '日常' --from 2026-11-01 --to 2026-12-01 --limit 20 --json` |
 | 跨账本查询 | `icost records list --all-books --limit 20 --offset 0 --json` |
 | 全库对账 / 查重 | `icost reconcile --json` · `icost dedupe --window 120 --json` |
+| 升级与自检 | `icost update --check --json` · `icost update` · `icost doctor --json` · `icost doctor --check-update --json` |
 
 ### 记账、导入与编辑
 
@@ -119,7 +130,8 @@ flowchart LR
 - **默认预演 + 计划绑定**：所有写命令默认 `--dry-run`，显式 `--confirm` 才提交；`--plan-hash` 将确认绑定到已核对计划，`batch` 强制要求。
 - **写前全量备份**：修改前完整备份 iCost `Data` 目录并校验 SHA-256 清单，默认保存在 `~/Library/Application Support/icost-cli/backups/`。
 - **单事务 + 新鲜读回**：原生写引擎在单事务内校验格式/schema/整文件哈希，提交后用全新快照按稳定 `pKey` 读回，`confirmed` 且 `readbackVerified: true` 才算成功。
-- **版本与 schema 守卫**：以 Realm schema `25101000101`（fileFormat 23）为核心底线；`4.7.x` 补丁系列完整验证，未实测版本仅允许只读并附带 `meta.warnings`，写入需显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`。
+- **版本与 schema 守卫**：以 Realm schema `25101000101`（iCost 4.7.x）与 `26081900101`（iCost 4.8.x）为核心底线，fileFormat 23；`4.7.x` / `4.8.x` 补丁系列完整验证，其他未实测版本仅允许只读并附带 `meta.warnings`，写入需显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`。`icost doctor` 默认 100% 离线；仅显式 `--check-update` 才查询 GitHub Releases。
+- **更新机制**：`icost update` 自动识别 Homebrew Cellar 或 `install.sh` / `git clone` 检出；Homebrew 走 `brew update && brew upgrade Uiye4096/tap/icost-cli`，git 检出先校验工作树干净再 `git pull --ff-only origin main`、重装依赖并拉取对应 Release 的写引擎（仍校验 `.sha256`）。
 - **边界清晰**：转账、活跃报销、分期、组合单等复杂记录拒绝直接改删并提示回 iCost App；仅 OSS 图片上传/删除不支持写入（`IMAGE_WRITE_UNSUPPORTED`）。
 
 ## 更多文档

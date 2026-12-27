@@ -105,7 +105,8 @@ class V08CloneIntegration(unittest.TestCase):
         self.assertEqual(code, 0, (label, result))
         self.assertEqual(result['status'], 'confirmed', (label, result))
         self.assertTrue(result['data']['readbackVerified'], (label, result))
-        self.assertEqual((result['data']['format'], result['data']['schemaVersion']), (23, 25101000101))
+        self.assertEqual(result['data']['format'], 23)
+        self.assertIn(result['data']['schemaVersion'], icost_reader.SUPPORTED_SCHEMAS)
         return dry, result
 
     def dump(self, path=None):

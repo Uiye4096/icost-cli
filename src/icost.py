@@ -15,7 +15,8 @@ import subprocess
 import sys
 
 from icost_reader import (IcostError, capture, capture_for_write, ALLOW_UNTESTED_APP_ENV,
-                          ISSUES_URL, ISSUE_FEEDBACK_GUIDANCE, SUPPORTED_APP_SERIES, SUPPORTED_SCHEMA)
+                          ISSUES_URL, ISSUE_FEEDBACK_GUIDANCE, SUPPORTED_APP_SERIES,
+                          SUPPORTED_SCHEMA, SUPPORTED_SCHEMAS, SUPPORTED_SCHEMA_TEXT)
 from icost_currencies import CURRENCY_DIGITS, currency_code, currency_items
 
 from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, request_id, amount_text, date_epoch,
@@ -217,7 +218,12 @@ def parser():
         target.add_argument('--search')
         target.add_argument('--limit', type=int)
         target.add_argument('--offset', type=int, default=0)
-    commands.add_parser('doctor')
+    doctor = commands.add_parser('doctor')
+    doctor.add_argument('--check-update', action='store_true',
+                        help='Also query GitHub Releases for a newer icost-cli version (network; off by default)')
+    update = commands.add_parser('update', help='Update icost-cli to the latest GitHub release')
+    update.add_argument('--check', action='store_true',
+                        help='Only check whether a newer release exists; do not install')
     for name in ('books', 'accounts', 'categories', 'records', 'currencies'):
         group = commands.add_parser(name)
         actions = group.add_subparsers(dest='action', required=True)
@@ -1075,6 +1081,11 @@ TEMPLATE_KINDS = {'create': 'template-create', 'edit': 'template-edit', 'delete'
 
 def execute(options, reader, opener, directory):
     write_reader = capture_for_write if reader is capture else reader
+    if options.command == 'update':
+        from icost_update import update as run_update
+        result = run_update(check_only=bool(getattr(options, 'check', False)))
+        # Keep the standard data envelope and also expose the documented fields at top level.
+        return {'status': 'ok', 'data': result, 'meta': {}, **result}
     if options.command == 'record' and options.action in ('edit', 'delete'):
         from icost_realm import run as run_realm_write
         return run_realm_write('record-' + options.action, options, reader, directory)
@@ -1632,7 +1643,8 @@ def execute(options, reader, opener, directory):
                             'emoji-icon-write', 'account-create-live-sync'],
             'directRealmWrites': {
                 'engine': 'Realm Core 13.22.0 Object Store C API (bin/icost-realm-writer)',
-                'fileFormat': 23, 'schemaVersion': 25101000101,
+                'fileFormat': 23, 'schemaVersion': SUPPORTED_SCHEMA,
+                'schemaVersions': list(SUPPORTED_SCHEMAS),
                 'defaultMode': 'dry-run', 'requiresConfirm': True,
                 'optionalPlanHash': '--plan-hash binds the dry-run plan to confirm',
                 'preWriteFullDataBackup': True, 'backupSha256Verified': True,
@@ -1739,10 +1751,24 @@ def execute(options, reader, opener, directory):
         response['data']['appVersionPolicy'] = {
             'validatedSeries': SUPPORTED_APP_SERIES,
             'schemaVersion': SUPPORTED_SCHEMA,
+            'schemaVersions': list(SUPPORTED_SCHEMAS),
             'readOnlyOutsideSeries': 'allowed with a meta.warnings entry when the Realm schema matches',
             'writeOutsideSeries': f'refused unless {ALLOW_UNTESTED_APP_ENV}=1 and the Realm schema matches',
             'allowUntestedEnv': ALLOW_UNTESTED_APP_ENV,
+            'updateCommand': 'icost update',
         }
+        if getattr(options, 'check_update', False):
+            from icost_update import check_for_update, update_advice
+            try:
+                update_info = check_for_update()
+                update_info['checked'] = True
+                update_info['advice'] = update_advice(update_info)
+            except Exception as error:
+                code = error.code if isinstance(error, IcostError) else 'UPDATE_CHECK_FAILED'
+                update_info = {'checked': False,
+                               'error': {'code': code, 'message': str(error)},
+                               'advice': f'Could not check for updates: {error}'}
+            response['data']['update'] = update_info
         return {'status': 'ok', **response}
     if options.command == 'accounts':
         query = {'action': 'accounts', 'includeInactive': options.action == 'show' or options.all}

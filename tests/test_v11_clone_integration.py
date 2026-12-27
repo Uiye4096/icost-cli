@@ -97,7 +97,8 @@ class InstallmentV11CloneIntegrationTest(unittest.TestCase):
         self.assertEqual(c2, 0, (label, res))
         self.assertEqual(res['status'], 'confirmed', (label, res))
         self.assertTrue(res['data']['readbackVerified'], (label, res))
-        self.assertEqual((res['data']['format'], res['data']['schemaVersion']), (23, 25101000101))
+        self.assertEqual(res['data']['format'], 23)
+        self.assertIn(res['data']['schemaVersion'], icost_reader.SUPPORTED_SCHEMAS)
         return res
 
     def assertReconciled(self, label=''):

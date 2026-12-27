@@ -14,7 +14,7 @@ description: 使用本机 iCost CLI 处理个人查账、文字或支付截图�
 - 账户没有固定默认值。利用付款线索、同商户/同类消费和近期习惯确定；不确定时问一两个有依据的候选，并允许用户说别的账户，不让用户从全部账户重选。
 - 支持文字、单笔支付截图，以及用户提供的微信/支付宝/银行账单。批量导入先整理、核对和预演，展示新增笔数、原币种合计、重复及待核对项；整批确认一次再执行。
 - 用户未设定预算时，只描述历史基线和可选目标，不把历史均值称为预算，不擅自保存预算设置。
-- **版本与 schema 兼容（v1.0.8）**：CLI 以 Realm schema `25101000101` 为核心安全底线并完全兼容 iCost `4.7.x` 补丁系列（4.7.0/4.7.1/4.7.2…）；若遇到 4.8.x 等未实测版本但 schema 相同，只读查询与 `doctor` 会在 `meta.warnings` 提示后放行，写入命令需用户显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`；`SCHEMA_UNSUPPORTED` 时停止并请用户确认 iCost 版本，不尝试绕过；并把错误/提示文案中的 `https://github.com/Uiye4096/icost-cli/issues` 反馈链接转告用户，请其附上 iCost 版本号与 `icost doctor --json` 输出。
+- **版本与 schema 兼容（v1.1.0）**：CLI 同时支持 iCost `4.7.x`（Realm schema `25101000101`）与 `4.8.x`（schema `26081900101`，与 4.7.x 共用 fileFormat 23 与全部 25 张表，仅新增可选列 `ICAssetSortModel.regularAccountingIDs`），两系列读写均直接放行；其他未实测版本（如 `4.9.x`）在 schema 属于上述两者时，只读查询与 `doctor` 会在 `meta.warnings` 提示后放行，写入命令需用户显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`；schema 不支持时硬拒绝 `SCHEMA_UNSUPPORTED`，停止并请用户确认 iCost 版本，不尝试绕过。遇到 `APP_VERSION_UNSUPPORTED` / `SCHEMA_UNSUPPORTED` 或未实测提示时，先建议用户运行 `icost update`（Homebrew 安装可 `brew update && brew upgrade Uiye4096/tap/icost-cli`）升级到最新版；若已是最新，再把提示中的 `https://github.com/Uiye4096/icost-cli/issues` 反馈链接转告用户，请其附上 iCost 版本号与 `icost doctor --json` 输出。`icost doctor` 默认 100% 离线；需要查新版时显式运行 `icost update --check --json` 或 `icost doctor --check-update --json`。未经用户同意不要自动执行 `icost update` 安装或修改其安装目录。
 
 ## 选择工作路径
 

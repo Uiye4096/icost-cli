@@ -3,9 +3,15 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const SCHEMA = 25101000101;
+// iCost 4.7.x (25101000101) and 4.8.x (26081900101) share fileFormat 23 and all
+// 25 business tables; 4.8.x only adds the optional ICAssetSortModel.regularAccountingIDs.
+const SCHEMAS = [25101000101, 26081900101];
 const ISSUES_URL = 'https://github.com/Uiye4096/icost-cli/issues';
-const ISSUE_FEEDBACK = 'Please report your iCost version and the output of `icost doctor --json` at ' + ISSUES_URL + ' so support can be added.';
+const ISSUE_FEEDBACK = 'Try `icost update` (or `brew upgrade Uiye4096/tap/icost-cli`) first to upgrade to the latest version. ' +
+  'If you are already on the latest version, please report your iCost version and the output of `icost doctor --json` at ' + ISSUES_URL + '.';
+const OPTIONAL_PROPERTIES = {
+  ICAssetSortModel: {regularAccountingIDs: 'data'},
+};
 const CONTEXT_PROPERTIES = {
   claimStatusType: 'int', claimId: 'string', isCustomClaim: 'bool', realClaimPrice: 'string',
   refundPrice: 'string', refundRelatedPkey: 'string', refundStatusType: 'int',
@@ -180,12 +186,21 @@ function validateRequest(request) {
   }
 }
 function validateSchema(realm) {
-  if (realm.schemaVersion !== SCHEMA) fail('SCHEMA_UNSUPPORTED', `Validated schema is ${SCHEMA}; found ${realm.schemaVersion}. ${ISSUE_FEEDBACK}`);
+  if (!SCHEMAS.includes(realm.schemaVersion)) fail('SCHEMA_UNSUPPORTED', `Validated schemas are ${SCHEMAS.join(', ')}; found ${realm.schemaVersion}. ${ISSUE_FEEDBACK}`);
   for (const [name, properties] of Object.entries(REQUIRED_PROPERTIES)) {
     const model = realm.schema.find(item => item.name === name);
     for (const [field, type] of Object.entries(properties)) {
       if (!model || model.properties[field]?.type !== type) {
         fail('SCHEMA_UNSUPPORTED', `Expected ${name}.${field} to have type ${type}`);
+      }
+    }
+  }
+  for (const [name, properties] of Object.entries(OPTIONAL_PROPERTIES)) {
+    const model = realm.schema.find(item => item.name === name);
+    for (const [field, type] of Object.entries(properties)) {
+      const property = model && model.properties[field];
+      if (property !== undefined && property.type !== type) {
+        fail('SCHEMA_UNSUPPORTED', `Expected optional ${name}.${field} to have type ${type} when present`);
       }
     }
   }
@@ -1123,4 +1138,4 @@ function main() {
   }
 }
 if (require.main === module) main();
-module.exports = {validatePath, validateRequest, validateSchema, CONTEXT_PROPERTIES};
+module.exports = {validatePath, validateRequest, validateSchema, CONTEXT_PROPERTIES, SCHEMAS};

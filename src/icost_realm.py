@@ -1,4 +1,4 @@
-"""Full-auto safe Realm writes for iCost 4.7.0 (format 23, schema 25101000101).
+"""Full-auto safe Realm writes for iCost 4.7.x / 4.8.x (format 23, schema 25101000101 / 26081900101).
 
 Four guarded capabilities:
   * record-edit      edit a plain type 0/1 record (amount / category / note / date / time /
@@ -46,7 +46,8 @@ import time
 import uuid
 
 from icost_currencies import CURRENCY_DIGITS, currency_code
-from icost_reader import IcostError, LIVE_REALM, capture as _raw_capture, digest as _digest
+from icost_reader import (IcostError, LIVE_REALM, SUPPORTED_SCHEMAS, SUPPORTED_SCHEMA_TEXT,
+                          capture as _raw_capture, digest as _digest)
 from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, active_books, active_categories,
                             amount_text, canonical, categories_for_book, date_epoch,
                             foreground_env, is_default_book, is_default_book_id,
@@ -55,7 +56,8 @@ from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, active_books, active_c
 ROOT = Path(__file__).resolve().parent.parent
 WRITER_PATH = ROOT / 'bin' / 'icost-realm-writer'
 EXPECTED_FORMAT = 23
-EXPECTED_SCHEMA = 25101000101
+EXPECTED_SCHEMAS = tuple(SUPPORTED_SCHEMAS)
+EXPECTED_SCHEMA = EXPECTED_SCHEMAS[-1]
 APP_PROCESS = '/Applications/iCost.app/Contents/MacOS/iCost'
 APP_BUNDLE = 'com.gostraight.smallAccountBook'
 BACKUP_APPDATA_RELATIVE = Path('Library/Application Support/default.realm')
@@ -2312,8 +2314,9 @@ def _perform_write(kind, options, reader, directory, realm_path):
     else:
         writer_args = _writer_command(plan, realm_path, expected_sha)
         writer_result = run_writer(writer_args)
-    if writer_result.get('format') != EXPECTED_FORMAT or writer_result.get('schemaVersion') != EXPECTED_SCHEMA:
-        raise IcostError('FORMAT_UNSUPPORTED', 'Realm writer did not confirm format 23 / schema 25101000101')
+    if writer_result.get('format') != EXPECTED_FORMAT or writer_result.get('schemaVersion') not in EXPECTED_SCHEMAS:
+        raise IcostError('FORMAT_UNSUPPORTED',
+                         f'Realm writer did not confirm format 23 / supported schema ({SUPPORTED_SCHEMA_TEXT})')
     data = {
         'kind': plan['kind'], 'mode': 'confirm', 'target': plan['target'],
         'planHash': plan['planHash'], 'before': plan['before'], 'after': plan['after'],

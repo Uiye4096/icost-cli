@@ -6,9 +6,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const {spawnSync} = require('node:child_process');
-const {validatePath, validateRequest, validateSchema, CONTEXT_PROPERTIES} = require('../src/realm-reader.cjs');
+const {validatePath, validateRequest, validateSchema, CONTEXT_PROPERTIES, SCHEMAS} = require('../src/realm-reader.cjs');
 const Realm = require('realm');
 const SCHEMA = 25101000101;
+const SCHEMA_48 = 26081900101;
 const start = 1793635200000;
 let directory, file;
 const schemas = [
@@ -251,6 +252,42 @@ test('same version with a missing or mistyped required property is rejected', ()
     assert.throws(() => validateSchema({schemaVersion: SCHEMA, schema: malformed}), /timestamp/);
   } finally { realm.close(); }
 });
+test('accepts both iCost 4.7.x and 4.8.x schemas and validates the 4.8 optional field', () => {
+  assert.deepEqual(SCHEMAS, [SCHEMA, SCHEMA_48]);
+  const realm = new Realm({path: file, readOnly: true});
+  try {
+    const schema47 = structuredClone(realm.schema);
+    assert.doesNotThrow(() => validateSchema({schemaVersion: SCHEMA, schema: schema47}));
+    const schema48 = structuredClone(realm.schema);
+    schema48.find(model => model.name === 'ICAssetSortModel').properties.regularAccountingIDs = {type: 'data', optional: true};
+    assert.doesNotThrow(() => validateSchema({schemaVersion: SCHEMA_48, schema: schema48}));
+    const malformed = structuredClone(schema48);
+    malformed.find(model => model.name === 'ICAssetSortModel').properties.regularAccountingIDs.type = 'string';
+    assert.throws(() => validateSchema({schemaVersion: SCHEMA_48, schema: malformed}), /regularAccountingIDs/);
+    assert.throws(() => validateSchema({schemaVersion: 99, schema: schema47}), /icost update/);
+  } finally { realm.close(); }
+});
+test('opens a disposable synthetic iCost 4.8 schema 26081900101 database', () => {
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'icost-cli-'));
+  fs.chmodSync(other, 0o700);
+  const target = path.join(other, 'snapshot.realm');
+  try {
+    const schema48 = schemas.map(model => model.name === 'ICAssetSortModel'
+      ? {...model, properties: {...model.properties, regularAccountingIDs: 'data?'}} : model);
+    const realm = new Realm({path: target, schema: schema48, schemaVersion: SCHEMA_48});
+    realm.write(() => {
+      realm.create('ICMutipleBookModel', {pKey: 'book-1', title: 'active', currency: 'CNY', status: 0, isArchived: false});
+      realm.create('ICAssetSortModel', {pKey: 'sort-1', modifyTp: 0, syncStatus: 1, status: 0, timestamp: 0,
+        accountIDs: null, bookAccountIDsJson: '{}', modelType: 0, regularAccountingIDs: Buffer.from([1, 2, 3])});
+    });
+    realm.close();
+    fs.chmodSync(target, 0o600);
+    const result = read({action: 'doctor'}, target);
+    assert.equal(result.schemaVersion, SCHEMA_48);
+    assert.equal(result.data.modelsCount, schema48.length);
+    assert.equal(result.data.realmReadable, true);
+  } finally { fs.rmSync(other, {recursive: true, force: true}); }
+});
 test('financial context is preserved as raw values without totals or enum inference', () => {
   const context = read({action: 'records', bookId: 'book-1', limit: 1, offset: 0}).data.items[0].financialContext;
   assert.equal(context.refundPrice, '1.20');
@@ -293,6 +330,8 @@ test('unsupported schema is refused on a disposable synthetic database', () => {
     assert.equal(result.status, 1);
     const failure = JSON.parse(result.stderr);
     assert.equal(failure.code, 'SCHEMA_UNSUPPORTED');
+    assert.match(failure.message, /icost update/);
+    assert.match(failure.message, /brew upgrade Uiye4096\/tap\/icost-cli/);
     assert.match(failure.message, /https:\/\/github\.com\/Uiye4096\/icost-cli\/issues/);
     assert.match(failure.message, /icost doctor --json/);
   } finally { fs.rmSync(other, {recursive: true, force: true}); }
