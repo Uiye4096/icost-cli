@@ -1,6 +1,6 @@
 {
   "name": "icost-cli-local-helper",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "bin": {
@@ -10,7 +10,7 @@
     "realm": "20.2.0"
   },
   "scripts": {
-    "check": "node --check realm-reader.cjs && node --check test_realm-reader.cjs && node --check prototype/finance/live.js && python3 -m py_compile icost.py icost_realm.py icost_reader.py icost_requests.py icost_currencies.py icost_importer.py icost_tags.py icost_categories.py icost_accounts.py icost_saving.py icost_debt.py icost_reconcile.py icost_reimburse.py icost_transfer.py icost_refund_fee.py icost_budget.py icost_books.py icost_batch.py icost_combination.py icost_regular.py icost_installment.py icost_template.py icost_catalog.py export_finance.py finance_server.py test_finance_server.py accept_readonly.py accept_v02_readonly.py accept_v03_readonly.py test_icost.py test_accept_readonly.py test_v02.py test_v03.py test_v04.py test_v04_clone_integration.py test_v05.py test_v05_clone_integration.py test_v06.py test_v06_clone_integration.py test_v07.py test_v07_clone_integration.py test_v08.py test_v08_clone_integration.py test_v09.py test_v09_clone_integration.py test_v10.py test_v10_clone_integration.py test_v11.py test_v11_clone_integration.py test_export_finance.py skills/icost-finance/scripts/finance_helper.py skills/icost-finance/tests/test_finance_helper.py",
-    "test": "python3 -m unittest test_icost.py test_accept_readonly.py test_v02.py test_v03.py test_v04.py test_v05.py test_v06.py test_v07.py test_v08.py test_v09.py test_v10.py test_v11.py test_export_finance.py test_finance_server.py && node --test test_realm-reader.cjs && python3 -m unittest discover -s skills/icost-finance/tests"
+    "check": "node --check src/realm-reader.cjs && node --check tests/test_realm-reader.cjs && node --check prototype/finance/live.js && python3 -m py_compile src/*.py tests/*.py skills/icost-finance/scripts/finance_helper.py skills/icost-finance/tests/test_finance_helper.py",
+    "test": "PYTHONPATH=src:tests python3 -m unittest test_icost test_accept_readonly test_v02 test_v03 test_v04 test_v05 test_v06 test_v07 test_v08 test_v09 test_v10 test_v11 test_export_finance test_finance_server && node --test tests/test_realm-reader.cjs && python3 -m unittest discover -s skills/icost-finance/tests"
   }
 }

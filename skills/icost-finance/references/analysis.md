@@ -6,7 +6,7 @@
 
 - 少量查账：`~/Code/icost-cli/bin/icost records list --book <ID或default> --from YYYY-MM-DD --to YYYY-MM-DD --limit 20 --json`，或跨全部账本（含内置默认账本）使用 `--all-books`。开始包含、结束不含，Asia/Shanghai；查总额需完整范围，不能只汇总第一页。
 - 期间分析或账户习惯：`scripts/finance_helper.py snapshot --output <新私有文件>`，或自定义 `--from` / `--to`。这是同一副本内的 catalog 与记录，最多 100,000 笔，失败就报告而不是悄悄截断。使用已有 HTML 快照时，标注实际 capturedAt，不能称为实时数据。
-- 原币种金额用 Decimal 或现有 export_finance.py 的整数最小单位；不要把混合货币直接相加，不猜实时汇率。
+- 原币种金额用 Decimal 或现有 src/export_finance.py 的整数最小单位；不要把混合货币直接相加，不猜实时汇率。
 - 多次分页分别捕获时，不假定属于同一快照。已有快照一致性校验是必需的读取前提；sourceChangedAfterCapture=true 表示来源变化，应重建用户请求范围的证据，不能作为写入依据。
 
 ## 口径

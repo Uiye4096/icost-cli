@@ -13,15 +13,15 @@
 | 收支口径 | 保留 23 个原始业务字段，校验必需 schema 字段类型；[数据口径](DATA_SEMANTICS.md)区分证据、字段和未验证规则，不提供臆算的财务合计 |
 | 管理台准备 | [只读方案](DASHBOARD_PLAN.md)确定页面结构、数据入口、状态、隐私边界与后续验收；没有实现或启动 UI |
 | 故障测试 | 67 项离线测试通过：Python 56 项，Node 11 项 |
-| 独立验收与使用 | 项目内 `accept_readonly.py`，不依赖临时研究目录；README 链接使用说明和各专题 |
+| 独立验收与使用 | 项目内 `src/accept_readonly.py`，不依赖临时研究目录；README 链接使用说明和各专题 |
 
 ## 实际执行的检查
 
 ```sh
 npm run check
-python3 -W error::ResourceWarning -m unittest test_icost.py test_accept_readonly.py
-node --test test_realm-reader.cjs
-python3 accept_readonly.py --json
+python3 -W error::ResourceWarning -m unittest tests/test_icost.py tests/test_accept_readonly.py
+node --test tests/test_realm-reader.cjs
+python3 src/accept_readonly.py --json
 sh -n bin/icost
 npm ls realm prebuild-install napi-build-utils --all
 ```

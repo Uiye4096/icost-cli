@@ -59,7 +59,7 @@
 ### 2. 消费分期（`PSRegularAccountingModel.isInstallment == true` → v1.1 已升级为受控全自动读写）
 - `ICInstallmentEditViewController saveInstallmentAction` (`0x1003ace2c`)、`generateInstallmentCreationRecord:` (`0x1003ad4fc`) 与 `updateRelatedAssetsInstallmentPrices:` (`0x1003ad7ec`)：创建/修改分期计划时按 `roundType`（`0=HalfUp 四舍五入`、`1=Down`、`2=Up`）、`remainderType`、`deductType` 预计算 `installmentPrices`/`interestPrices`，生成 `type=3, transferType=6` 创建流水并按 `incluedInDebtType` / `interestIncluedInDebtType` 与锚点更新 `ICAssetModel.price` 与 `installmentPrice`。
 - `PSRegularAccountingHelper handleInstallment:advancedCount:generatedAdvancedRecord:completion:` (`0x1000adae0`) 与 `deleteInstallmentPlan:deleteRecords:` (`0x1000af27c`)：App 启动后自动接手到期期数生成与额度计算。
-- **结论（v1.1 更新）**：v1.0 曾因上述状态耦合保留只读；**v1.1 已完成协议还原并在 `native/realm_writer.cpp` 与 `icost_installment.py` 实现全自动守卫读写与实时协同验证**，详见 [V11_INSTALLMENTS](V11_INSTALLMENTS.md)。
+- **结论（v1.1 更新）**：v1.0 曾因上述状态耦合保留只读；**v1.1 已完成协议还原并在 `native/realm_writer.cpp` 与 `src/icost_installment.py` 实现全自动守卫读写与实时协同验证**，详见 [V11_INSTALLMENTS](V11_INSTALLMENTS.md)。
 
 ### 3. VIP / 云备份 / 同步内部表
 - `ICVipMembershipModel`：依赖 StoreKit + `verifyQualifyRSASignature(_:signature:)` + `https://serverlessglobal.icostapp.com/api/device_tracker/check` 服务端 RSA 验签。

@@ -74,7 +74,7 @@
 
 ## 三、隔离克隆与实机开同步验证记录
 
-1. **隔离克隆集成测试**（`test_v11_clone_integration.py`，基于真实 `default.realm` 副本，全程 `reconcile` 0 差额）：
+1. **隔离克隆集成测试**（`tests/test_v11_clone_integration.py`，基于真实 `default.realm` 副本，全程 `reconcile` 0 差额）：
    - `per-period` 创建 → 全表 diff 仅 `PSRegularAccountingModel`、`ICRecordModel`、`ICAssetModel` 3 行变化；
    - `edit` 切换 `at-creation` + `interest-debt-mode at-creation`，校验 `originalInstallmentPKey` 继承、`rawPrice=-61.5`、`installmentPrice=61.5`；
    - `archive` / `unarchive`；

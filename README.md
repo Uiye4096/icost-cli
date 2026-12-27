@@ -16,7 +16,7 @@
 
 </div>
 
-> **当前版本 `v1.0.6`**：支持 Homebrew、一行安装脚本与手动安装三种方式；写引擎下载默认校验 Release `.sha256`；重构仓库门面与说明文档。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
+> **当前版本 `v1.0.7`**：仓库目录收拢为 `src/`、`tests/`、`docs/`，根目录保留标准入口与 MITNC-1.0 [`CLAUDE.md`](CLAUDE.md) 许可声明，打开首页即可看到本说明；支持 Homebrew、一行安装脚本与手动安装，写引擎下载默认校验 Release `.sha256`。完整变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 快速开始
 
@@ -47,7 +47,7 @@ curl -fsSL https://raw.githubusercontent.com/Uiye4096/icost-cli/main/scripts/ins
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `--dir <path>` | `~/.icost-cli` | 安装目录 |
-| `--tag <vX.Y.Z>` | 最新 Release（当前 `v1.0.6`） | 安装指定版本 |
+| `--tag <vX.Y.Z>` | 最新 Release（当前 `v1.0.7`） | 安装指定版本 |
 | `--no-link` | 关闭 | 不创建全局 `icost` 软链 |
 | `--dry-run` | 关闭 | 仅打印步骤与前置检查结果，不创建或修改任何文件 |
 | `-h`, `--help` | — | 显示帮助 |
@@ -77,7 +77,7 @@ curl -fsSL https://raw.githubusercontent.com/Uiye4096/icost-cli/main/scripts/ins
 2. 下载预编译写引擎（仅直接 Realm 写入需要）：
 
    ```sh
-   ./scripts/install-writer.sh --tag v1.0.6
+   ./scripts/install-writer.sh --tag v1.0.7
    ```
 
 3. 链接命令（可选）：
@@ -93,7 +93,7 @@ curl -fsSL https://raw.githubusercontent.com/Uiye4096/icost-cli/main/scripts/ins
    ./bin/icost books list --json
    ```
 
-`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.6`）、`--dest <path>`（默认 `bin/icost-realm-writer`）、`--sha256 <hex>` 与 `--force`。未显式传入 `--sha256` 时，脚本会自动拉取 Release 中的 `<asset>.sha256` 并强制校验；校验文件缺失、格式非法或哈希不匹配都会中止（fail-closed）。
+`scripts/install-writer.sh` 支持 `--tag <tag>`（默认 `v1.0.7`）、`--dest <path>`（默认 `bin/icost-realm-writer`）、`--sha256 <hex>` 与 `--force`。未显式传入 `--sha256` 时，脚本会自动拉取 Release 中的 `<asset>.sha256` 并强制校验；校验文件缺失、格式非法或哈希不匹配都会中止（fail-closed）。
 
 <details>
 <summary>从源码编译写引擎（需要 realm-core 13.22.0）</summary>
@@ -289,7 +289,7 @@ JSON API 已升级到 **apiVersion=2**；传 `--json` 输出结构化 JSON（不
 - 除 CNY 外的币种及真实 CSV 批量发送尚未完整实测；106 个币种白名单与金额精度通过离线覆盖，不代表全部实机写入验收。
 - 原生 XLSX 导入未实现；图片 CDN 上传/删除拒绝（`IMAGE_WRITE_UNSUPPORTED`）；跨币种转账、跨币种手续费、自动记账等未开放直接写入。
 - 只读快照不是固定实时事务快照，跨页也不是同一事务；`cloudFreshness` 始终为 `unknown`，不把本机读回或 `syncStatus` 当成手机同步确认。
-- 测试覆盖：235 项 Python 单元测试、26 项 Node 测试与 14 项 skill 测试，另有 8 个可选隔离克隆集成测试文件（`test_v04_clone_integration.py` 至 `test_v11_clone_integration.py`）。真实写入只在专用测试账户/测试账本/临时实体进行。
+- 测试覆盖：235 项 Python 单元测试、26 项 Node 测试与 14 项 skill 测试，另有 8 个可选隔离克隆集成测试文件（`tests/test_v04_clone_integration.py` 至 `tests/test_v11_clone_integration.py`）。真实写入只在专用测试账户/测试账本/临时实体进行。
 
 </details>
 
@@ -301,6 +301,7 @@ JSON API 已升级到 **apiVersion=2**；传 `--json` 输出结构化 JSON（不
 - [Tag / 分类 / 账户管理](docs/V06_TAGS_CATEGORIES_ACCOUNTS.md) · [储蓄 / 归档删除 / 借入借出](docs/V07_SAVING_ARCHIVE_DEBT.md)
 - [报销核销 / 对账查重 / 转账编辑](docs/V08_REIMBURSE_RECONCILE_TRANSFER.md) · [退款优惠手续费 / 预算 / 账本 / 批量](docs/V09_REFUND_FEE_BUDGET_BATCH.md)
 - [消费分期全自动读写与实测](docs/V11_INSTALLMENTS.md)
+- 仓库说明：[设计边界](docs/DESIGN.md) · [协作约定](docs/AGENTS.md)
 - 历史计划与验收：[V02](docs/V02_ACCEPTANCE.md) · [V03](docs/V03_ACCEPTANCE.md) · [REALM_WRITE_PLAN](docs/REALM_WRITE_PLAN.md) · [ACCOUNT_UI_RESEARCH](docs/ACCOUNT_UI_RESEARCH.md) · [DASHBOARD_PLAN](docs/DASHBOARD_PLAN.md)
 
 真实数据、快照、日志和导出只保留在本机受限目录，不入 Git，不远程发布。默认日志与备份目录为 `~/Library/Application Support/icost-cli`（目录 700、文件 600），可用 `ICOST_STATE_DIR` 隔离测试。

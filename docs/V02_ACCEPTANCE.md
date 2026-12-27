@@ -24,10 +24,10 @@
 
 ```sh
 npm run check
-python3 -W error::ResourceWarning -m unittest test_icost.py test_accept_readonly.py test_v02.py
-python3 -W error::ResourceWarning -m unittest -f test_v02.py
-node --test test_realm-reader.cjs
-python3 accept_v02_readonly.py --json
+python3 -W error::ResourceWarning -m unittest tests/test_icost.py tests/test_accept_readonly.py tests/test_v02.py
+python3 -W error::ResourceWarning -m unittest -f tests/test_v02.py
+node --test tests/test_realm-reader.cjs
+python3 src/accept_v02_readonly.py --json
 sh -n bin/icost
 ```
 
@@ -50,7 +50,7 @@ sh -n bin/icost
 
 ### 真实只读预演
 
-accept_v02_readonly.py 的实际结果：
+src/accept_v02_readonly.py 的实际结果：
 
 - 原有 8 项查询/日期/分页/预演/记录不变检查通过。
 - 账户查询通过。

@@ -1,6 +1,6 @@
 # v0.6 Tag / 分类 / 账户管理（协议、安全边界与实机验证）
 
-适用于 iCost 4.7.0、Realm 文件格式 23、schema `25101000101`。实现位于 `icost_tags.py`、`icost_categories.py`、`icost_accounts.py`、`icost_catalog.py`、`icost_realm.py`、`icost_requests.py`、`realm-reader.cjs`，写入由 `bin/icost-realm-writer`（Realm Core 13.22.0 Object Store C API）执行。所有写命令默认 `--dry-run`，显式 `--confirm`（可选 `--plan-hash`）才写入；确认前做整目录完整备份 + SHA-256 清单、整文件 SHA-256 与字段级乐观锁、格式 23/schema 断言、单事务提交与全新快照读回核对；iCost 运行中返回 `APP_RUNNING`（可用 `--quit-app` / `--restart-app`）。所有写入都不打开 URL。
+适用于 iCost 4.7.0、Realm 文件格式 23、schema `25101000101`。实现位于 `src/icost_tags.py`、`src/icost_categories.py`、`src/icost_accounts.py`、`src/icost_catalog.py`、`src/icost_realm.py`、`src/icost_requests.py`、`src/realm-reader.cjs`，写入由 `bin/icost-realm-writer`（Realm Core 13.22.0 Object Store C API）执行。所有写命令默认 `--dry-run`，显式 `--confirm`（可选 `--plan-hash`）才写入；确认前做整目录完整备份 + SHA-256 清单、整文件 SHA-256 与字段级乐观锁、格式 23/schema 断言、单事务提交与全新快照读回核对；iCost 运行中返回 `APP_RUNNING`（可用 `--quit-app` / `--restart-app`）。所有写入都不打开 URL。
 
 ## 1. Tag / Tag 分组
 
@@ -13,7 +13,7 @@
 | `tags groups` / `tag-groups list` | 分组与成员数 |
 | `tags audit` | 全库审计：总数/活跃/归档、未分组、带标签记录、多标签记录、`#` 前缀记录、malformed、悬空 pKey 与受影响记录数 |
 
-只读命令走 `realm-reader.cjs` 的只读快照，不改动 Realm，不启动 App。
+只读命令走 `src/realm-reader.cjs` 的只读快照，不改动 Realm，不启动 App。
 
 ### 写入（单事务 `tx`，`ICRecordTagModel` / `ICRecordTagGroupModel`）
 
@@ -92,15 +92,15 @@ Tag 默认颜色沿用 App 存储；颜色只接受 `#RRGGBB` / `#AARRGGBB`；pK
 
 ## 5. 测试
 
-- `test_v06.py`：24 项离线单元测试（自包含 fake reader/writer fixture），覆盖目录/读取命令、tag/tag-group 全生命周期、记录标签/标记/地址与 URL 编码、分类创建/编辑/sync-records/batch JSON+CSV/排序/归档/删除守卫与迁移（含 type4 relabel）、账户创建/logo/分组/排序（全局与 book）、format 守卫、APP_RUNNING、planHash、备份、tx 锁冲突传播、doctor 策略。
-- `test_v06_clone_integration.py`：4 项可选隔离克隆集成测试（`ICOST_CLONE_REALM=<隔离副本>`）。每个用例复制到临时 Data 布局，使用真实 CLI + `bin/icost-realm-writer tx`，每步用 writer `dump` 全表 diff 精确断言只有预期行变化；覆盖 tag/group/record、category（含真实 writer 下的 sync-records 与 migrate-delete）、account（set-logo/move-group/reorder default+global/create）、负向 writer 守卫（重复 pKey、锁不匹配、非法 tagKeys、非普通记录改业务字段、modelType≠0 排序行、format 24 守卫且文件字节不变）。
+- `tests/test_v06.py`：24 项离线单元测试（自包含 fake reader/writer fixture），覆盖目录/读取命令、tag/tag-group 全生命周期、记录标签/标记/地址与 URL 编码、分类创建/编辑/sync-records/batch JSON+CSV/排序/归档/删除守卫与迁移（含 type4 relabel）、账户创建/logo/分组/排序（全局与 book）、format 守卫、APP_RUNNING、planHash、备份、tx 锁冲突传播、doctor 策略。
+- `tests/test_v06_clone_integration.py`：4 项可选隔离克隆集成测试（`ICOST_CLONE_REALM=<隔离副本>`）。每个用例复制到临时 Data 布局，使用真实 CLI + `bin/icost-realm-writer tx`，每步用 writer `dump` 全表 diff 精确断言只有预期行变化；覆盖 tag/group/record、category（含真实 writer 下的 sync-records 与 migrate-delete）、account（set-logo/move-group/reorder default+global/create）、负向 writer 守卫（重复 pKey、锁不匹配、非法 tagKeys、非普通记录改业务字段、modelType≠0 排序行、format 24 守卫且文件字节不变）。
 - 原有 169 Python + 21 Node + 13 skill 测试保持通过；`npm run check && npm test` 已纳入新模块。
 
 运行克隆集成（绝不传 live 文件）：
 
 ```sh
 ICOST_CLONE_REALM=/path/to/clone/Data/Library/'Application Support'/default.realm \
-  python3 -m unittest -v test_v06_clone_integration.py
+  python3 -m unittest -v tests/test_v06_clone_integration.py
 ```
 
 ## 6. 实机 iCloud 同步验证（2026-12-26）

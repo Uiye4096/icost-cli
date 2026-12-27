@@ -1,6 +1,6 @@
 # v0.5 跨币种记录编辑与汇率换算（rates 协议还原、实测与边界）
 
-适用于 iCost 4.7.0 / Realm 文件格式 23 / schema 25101000101。实现位于 `icost_realm.py`、`icost.py`（`record edit --rate` 与 `doctor` 策略），新增测试 `test_v05.py`（13 项）与 `test_v05_clone_integration.py`（1 项，opt-in）。本分支只做隔离克隆与专用测试账户实测，**未修改既有真实账户或真实历史记录**；示例记录保持原样，待验收合并后另行执行。
+适用于 iCost 4.7.0 / Realm 文件格式 23 / schema 25101000101。实现位于 `src/icost_realm.py`、`src/icost.py`（`record edit --rate` 与 `doctor` 策略），新增测试 `tests/test_v05.py`（13 项）与 `tests/test_v05_clone_integration.py`（1 项，opt-in）。本分支只做隔离克隆与专用测试账户实测，**未修改既有真实账户或真实历史记录**；示例记录保持原样，待验收合并后另行执行。
 
 > 本文所有账户名、余额、汇率、交易金额与 ID 均为合成示例，仅用于说明协议形状与计算公式。
 
@@ -127,7 +127,7 @@ v0.5 写入统一采用规范形态：**数值型紧凑 JSON 数字（17 位有�
 
 证据文件保存在本机私有目录（不进 Git）。
 
-`ICOST_CLONE_REALM=<克隆> python3 -m unittest test_v05_clone_integration.py` 自动重复上述序列（含表汇率/显式汇率/改汇率/恢复/既有跨币种只读预演）；`test_v04_clone_integration.py` 可一并回归。
+`ICOST_CLONE_REALM=<克隆> python3 -m unittest tests/test_v05_clone_integration.py` 自动重复上述序列（含表汇率/显式汇率/改汇率/恢复/既有跨币种只读预演）；`tests/test_v04_clone_integration.py` 可一并回归。
 
 ## 4. 实机同步实测（sync ON；仅专用测试账户）
 
@@ -161,9 +161,9 @@ v0.5 写入统一采用规范形态：**数值型紧凑 JSON 数字（17 位有�
 ```sh
 npm run check
 npm test
-ICOST_CLONE_REALM=<克隆> python3 -m unittest test_v05_clone_integration.py
-ICOST_CLONE_REALM=<克隆> python3 -m unittest test_v04_clone_integration.py
+ICOST_CLONE_REALM=<克隆> python3 -m unittest tests/test_v05_clone_integration.py
+ICOST_CLONE_REALM=<克隆> python3 -m unittest tests/test_v04_clone_integration.py
 ```
 
-- `test_v05.py`（13 项）：真实账本 rates 形态矩阵、显式汇率/表汇率/回退、账户影响（同账户/旧新账户）、改汇率与改回 CNY、half-even 折算、非法/不适用汇率拒绝、非 CNY 账户双报价、旧 rates 缺项回退与不可用、JPY 精度、plan-hash 绑定汇率、doctor 策略。
+- `tests/test_v05.py`（13 项）：真实账本 rates 形态矩阵、显式汇率/表汇率/回退、账户影响（同账户/旧新账户）、改汇率与改回 CNY、half-even 折算、非法/不适用汇率拒绝、非 CNY 账户双报价、旧 rates 缺项回退与不可用、JPY 精度、plan-hash 绑定汇率、doctor 策略。
 - 完整测试实数见 README 与最终运行输出。

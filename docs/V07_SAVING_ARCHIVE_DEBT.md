@@ -81,7 +81,7 @@
 
 ## 4. 隔离克隆与实机 iCloud 同步验证
 
-### 4.1 隔离克隆集成（`test_v07_clone_integration.py`）
+### 4.1 隔离克隆集成（`tests/test_v07_clone_integration.py`）
 
 在 live 副本上验证 4 个端到端场景（Saving 全 4 种模式创建/存取/转账/归档/删除 `--delete-records`；账户归档/取消归档/零余额删除与排序 plist 紧凑清理/非零余额拦截；借入借出创建与双向借还；writer 负向守卫 `status=0` 拦截与非转账 `ICRecordModel` 创建拦截），全表 diff 仅预期行变化。
 

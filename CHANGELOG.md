@@ -6,6 +6,24 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.0.7] - 2026-12-27
+
+### Changed
+
+- **仓库目录收拢**：将 GitHub 根目录条目从 68 项精简为 17 项（含根目录新增的 `CLAUDE.md` 许可声明），打开仓库首页即可直接看到美化后的 `README.md`：
+  - 全部 Python 源码、`realm-reader.cjs`、`accept_v0*_readonly.py`、`export_finance.py`、`finance_server.py` 移入 `src/`；
+  - 全部 Python/Node 测试移入 `tests/`，统一通过测试引导把 `src/` 加入 `sys.path`；
+  - `DESIGN.md`、`AGENTS.md` 移入 `docs/`；根目录保留 `README.md`、`CHANGELOG.md`、`LICENSE`、`CLAUDE.md`、`package.json`、`package-lock.json`、`.gitignore` 与 10 个标准目录。
+- **根目录 `CLAUDE.md` 许可声明**：在首行加简短标题后完整收录 `LICENSE`（MITNC-1.0）原文，确保任何 Claude 会话进入仓库自动加载 `CLAUDE.md` 时直接读取完整许可条款；`CLAUDE.md` 保留在仓库根目录。
+- **入口与路径适配**：`bin/icost` 指向 `src/icost.py`，显式设置 `PYTHONPATH` 并支持符号链接调用（含 `install.sh` / `npm link` 场景）；`icost_reader.py`、`icost_realm.py`、`icost_catalog.py`、`export_finance.py`、`finance_server.py` 与 `realm-reader.cjs` 统一以仓库根目录解析 `assets/`、`bin/`、`prototype/` 与 `node_modules/`；`skills/icost-finance/scripts/finance_helper.py` 同时兼容 `src/` 布局与 `~/.icost-cli` 安装位置。
+- `package.json` / `package-lock.json` 版本升至 `1.0.7`；`scripts/install.sh`、`scripts/install-writer.sh` 默认 tag 升至 `v1.0.7`；README、docs、内置 skill 与 Homebrew tap formula 同步更新。
+
+### Verification
+
+- `npm run check`、`npm test`（235 项 Python 单元测试、26 项 Node 测试、14 项 skill 测试，1 项可选跳过）、`./bin/icost doctor --json`（`status=ok`、`modelsCount=25`、`realmVersion=20.2.0`）、`./bin/icost reconcile --json`（32/32 平账）、`./scripts/install.sh --dry-run` 全部通过。
+- 通过临时符号链接从仓库外目录调用 `icost doctor --json` 正常；`bin/icost-realm-writer` 仍在本地 `bin/` 且保持在 `.gitignore` 中，未触碰 live `default.realm` 写入。
+- Release `v1.0.7` 复用零本机路径的 `icost-realm-writer-macos-arm64`（SHA-256 `11584df5dd30857db1e52ec54c770ce3db29049203851ed07b5c37127d761cfe`）与 `.sha256` 资产；Homebrew `libexec` 打包与 `brew test` 通过。
+
 ## [1.0.6] - 2026-12-27
 
 ### Added

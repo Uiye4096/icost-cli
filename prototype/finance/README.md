@@ -6,11 +6,11 @@
 
 刷新期间按钮禁用并显示读取状态；成功后更新快照时间、图表和流水，保留账本、月份、币种、分类、搜索、页签、日/周粒度和已展开的流水数量。状态保存在当前标签页的 `history.state`，不把账目放进 URL 或浏览器持久存储。失败时保留原页面和原快照时间，可以重试；不会自动重发或轮询。
 
-读取接口仅绑定 `127.0.0.1:51241`，由 `finance_server.py` 提供缓存页面和固定的 `POST /refresh`。每次刷新调用一次既有副本读取链路；只有捕获和渲染全部成功才替换缓存。只接受本机同源刷新，不提供账目写入、任意命令或文件访问接口。刷新不打开 iCost、不修改真实账目或同步设置，也不证明手机已同步。首次启动读取一次，已运行时再次打开入口复用服务和缓存；网页重载不自动捕获，需点刷新按钮。
+读取接口仅绑定 `127.0.0.1:51241`，由 `src/finance_server.py` 提供缓存页面和固定的 `POST /refresh`。每次刷新调用一次既有副本读取链路；只有捕获和渲染全部成功才替换缓存。只接受本机同源刷新，不提供账目写入、任意命令或文件访问接口。刷新不打开 iCost、不修改真实账目或同步设置，也不证明手机已同步。首次启动读取一次，已运行时再次打开入口复用服务和缓存；网页重载不自动捕获，需点刷新按钮。
 
 原独立 HTML 仍可离线查看；其右上角按钮现在跳转到本机可刷新页面，不再显示终端命令。额外创建了 `~/Applications/iCost 财务.app` 入口：接口已运行时可打开页面；但独立冷启动实测失败，系统拒绝访问 iCost 数据目录（`Operation not permitted`）。具体应授予哪个系统权限项尚未核实，未更改权限设置。重启电脑后的独立启动仍需处理这个授权问题，不能视为已完成验收。当前没有注册登录项或系统常驻服务；进程使用 tmux 会话 `icost-finance-viewer` 管理，维护时可用 `tmux kill-session -t icost-finance-viewer` 停止。
 
-开发入口：`python3 finance_server.py` 从具有 iCost 数据读取权限的环境启动并打开，`--start-only` 仅启动，`--install-app` 创建应用入口（已有则拒绝覆盖）。需要 Python、现有项目 Node/Realm 依赖及本机 tmux；不另装全局依赖。
+开发入口：`python3 src/finance_server.py` 从具有 iCost 数据读取权限的环境启动并打开，`--start-only` 仅启动，`--install-app` 创建应用入口（已有则拒绝覆盖）。需要 Python、现有项目 Node/Realm 依赖及本机 tmux；不另装全局依赖。
 
 验证：8 项相关 Python 测试、项目语法检查通过；真实浏览器验证了快照更新、所有筛选状态保留、读取连接失败保留旧数据、恢复后重试、390px 手机刷新。测试过程没有外部网络请求。读取失败、重复刷新及固定路由行为使用合成数据验证。
 
@@ -79,7 +79,7 @@
 在项目根目录执行：
 
 ```sh
-python3 export_finance.py
+python3 src/export_finance.py
 ```
 
 输出默认保存到 `~/Library/Application Support/icost-cli/finance/finance-live.html`，直接打开即可。单文件内含 CSS、JavaScript 和真实快照，不依赖相邻资源，不启动服务。原有 `index.html` 和 `finance-standalone.html` 继续作为合成数据演示。
@@ -93,7 +93,7 @@ python3 export_finance.py
 - 页面显示捕获时间和“iCloud 新鲜度未知”。若捕获后源文件变化，会在口径说明中提示旧快照；独立导出的按钮跳转到上述本机刷新页面。
 - 真实 HTML、真实截图、核对中间文件只保存在项目外的本机目录。导出 HTML 权限为 600，不允许输出到项目目录（包含符号链接解析后的路径）。不修改 iCost 账目、应用或同步设置，不启动 iCost。
 
-实现位于根目录 `export_finance.py`、`realm-reader.cjs` 的受限 finance 查询，以及 `live.js` / `live.css`；沿用现有 HTML 结构和图表视觉。此页是离线导出器，不是 Paseo 已安装插件，也不是 iCost 官方报表复刻。
+实现位于 `src/export_finance.py`、`src/realm-reader.cjs` 的受限 finance 查询，以及 `live.js` / `live.css`；沿用现有 HTML 结构和图表视觉。此页是离线导出器，不是 Paseo 已安装插件，也不是 iCost 官方报表复刻。
 
 ### 本次验证
 

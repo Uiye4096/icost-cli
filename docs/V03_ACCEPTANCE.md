@@ -35,13 +35,13 @@
 实际运行命令包括：
 
 ```sh
-python3 -W error::ResourceWarning -m unittest -f test_icost.py test_v02.py
-python3 -W error::ResourceWarning -m unittest -f test_v03.py
-python3 -W error::ResourceWarning -m unittest test_accept_readonly.py
-python3 -W error::ResourceWarning -m unittest -f test_v03.V03Tests.test_v03_live_acceptance_driver_is_exercisable_entirely_offline
-node --test test_realm-reader.cjs
+python3 -W error::ResourceWarning -m unittest -f tests/test_icost.py tests/test_v02.py
+python3 -W error::ResourceWarning -m unittest -f tests/test_v03.py
+python3 -W error::ResourceWarning -m unittest tests/test_accept_readonly.py
+PYTHONPATH=src:tests python3 -W error::ResourceWarning -m unittest -f test_v03.V03Tests.test_v03_live_acceptance_driver_is_exercisable_entirely_offline
+node --test tests/test_realm-reader.cjs
 npm run check
-python3 accept_v03_readonly.py --json
+python3 src/accept_v03_readonly.py --json
 sh -n bin/icost
 ```
 

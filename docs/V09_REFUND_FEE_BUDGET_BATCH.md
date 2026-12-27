@@ -76,7 +76,7 @@
 
 ## 5. 隔离克隆与实机 iCloud 同步验证（2026-12-26）
 
-- **隔离克隆集成（`test_v09_clone_integration.py`）**：在真实库副本上验证 `budget set/list/delete`、`book create(含 60 预置分类)/rename/archive/unarchive`、锚点前后 `fee set/edit/delete`、锚点前后 `refund create/delete`、`record edit --discount/--clear-discount`、`batch edit --ids/--batch-id` 与锚点感知 `batch rollback`（每步均校验 `reconcile` 0 差额与全表 diff）。
+- **隔离克隆集成（`tests/test_v09_clone_integration.py`）**：在真实库副本上验证 `budget set/list/delete`、`book create(含 60 预置分类)/rename/archive/unarchive`、锚点前后 `fee set/edit/delete`、锚点前后 `refund create/delete`、`record edit --discount/--clear-discount`、`batch edit --ids/--batch-id` 与锚点感知 `batch rollback`（每步均校验 `reconcile` 0 差额与全表 diff）。
 - **实机 iCloud 同步验证（iCost 4.7.0，同步开启）**：仅限专用测试账本 `Agent CLI 测试`、专用测试账户 `Agent CLI 测试账户` 与临时实体，测后全部清理：
   - `budget set`（`500 -> 650`，`syncStatus 0→1`）→ `budget delete`（应用清除，0 残留）；
   - `book create/rename/archive/unarchive`（临时账本 `CLI-LIVE-V09-BOOK` → `CLI-LIVE-V09-BOOK-R`，每步 `syncStatus 0→1`）→ 清理归零；

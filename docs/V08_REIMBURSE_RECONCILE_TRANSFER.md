@@ -71,7 +71,7 @@
 
 ## 4. 隔离克隆与实机 iCloud 同步验证（2026-12-26）
 
-### 4.1 隔离克隆集成（`test_v08_clone_integration.py`）
+### 4.1 隔离克隆集成（`tests/test_v08_clone_integration.py`）
 
 - 在真实库副本上验证 `reconcile`（全部账户 0 差额）、`dedupe`、`reimburse` 全流程（`create` + `full`/`partial`/`--stay-pending`/`excess` settle + 整组 `delete`，每步后 `reconcile` 含新增测试账户 0 差额）、`transfer edit/delete`（每步后 `reconcile` 0 差额），以及对真实库中手续费/分期/已结清报销的负向拒绝守卫（0 字节变动）。
 

@@ -14,10 +14,21 @@ import re
 import sys
 from types import SimpleNamespace
 
-ROOT = Path(__file__).resolve().parents[3]
-if not (ROOT / 'icost_requests.py').is_file():
-    ROOT = Path.home() / 'Code/icost-cli'
-sys.path.insert(0, str(ROOT))
+def _resolve_root():
+    candidates = [Path(__file__).resolve().parents[3]]
+    env_root = os.environ.get('ICOST_CLI_ROOT')
+    if env_root:
+        candidates.append(Path(env_root).expanduser())
+    candidates.extend([Path.home() / 'Code/icost-cli', Path.home() / '.icost-cli'])
+    for candidate in candidates:
+        if (candidate / 'src' / 'icost_requests.py').is_file():
+            return candidate
+    return Path.home() / 'Code/icost-cli'
+
+
+ROOT = _resolve_root()
+SRC = ROOT / 'src'
+sys.path.insert(0, str(SRC))
 from icost_reader import IcostError, capture
 from icost_requests import (TIMEZONE, RECORD_TYPES, active_books, is_default_book, resolve,
                             resolve_book_ref, same_book_id, select_account, prepare,

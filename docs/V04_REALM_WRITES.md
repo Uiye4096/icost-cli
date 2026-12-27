@@ -1,6 +1,6 @@
 # v0.4 直接 Realm 写入：协议、验收与边界
 
-适用于 iCost 4.7.0 / Realm 文件格式 23 / schema 25101000101。实现位于 `icost_realm.py`（策略/备份/读回）、`icost.py`（CLI）、`native/realm_writer.cpp` → `bin/icost-realm-writer`（Realm Core 13.22.0 Object Store C API）与 `realm-reader.cjs`（快照读上下文）。构建：`./scripts/build_realm_writer.sh`（通过 `REALM_CORE_SRC` / `REALM_CORE_BUILD` 指向本机 realm-core 13.22.0 源码与构建目录，见脚本注释与 README；`bin/icost-realm-writer` 不纳入 Git，按需本地编译）。
+适用于 iCost 4.7.0 / Realm 文件格式 23 / schema 25101000101。实现位于 `src/icost_realm.py`（策略/备份/读回）、`src/icost.py`（CLI）、`native/realm_writer.cpp` → `bin/icost-realm-writer`（Realm Core 13.22.0 Object Store C API）与 `src/realm-reader.cjs`（快照读上下文）。构建：`./scripts/build_realm_writer.sh`（通过 `REALM_CORE_SRC` / `REALM_CORE_BUILD` 指向本机 realm-core 13.22.0 源码与构建目录，见脚本注释与 README；`bin/icost-realm-writer` 不纳入 Git，按需本地编译）。
 
 ## 1. 写入流程与不变量
 
@@ -60,7 +60,7 @@
 - record edit 跨币种改币种（v0.5，CNY 账户留原账户改 USD / 改回 CNY / 改汇率）：仅 `currency/rates/modifyTp/syncStatus`；rates 按真实协议写 `{"CNY":{"USD":...}}` 或 `{"CNY":{"CNY":1}}`，账户表 0 变化。
 - CLI 端到端（隔离克隆）：四项命令 `--confirm` 均 `confirmed`、`readbackVerified=true`、format 23、备份清单逐项相等；最终克隆 diff 仅测试账户、测试记录与锚点。
 
-`test_v04_clone_integration.py`（opt-in，`ICOST_CLONE_REALM` 指向克隆文件，不得是 live 路径）会自动重复此流程；本次运行通过（1 test, OK）。
+`tests/test_v04_clone_integration.py`（opt-in，`ICOST_CLONE_REALM` 指向克隆文件，不得是 live 路径）会自动重复此流程；本次运行通过（1 test, OK）。
 
 ## 4. 实机验证（sync ON；仅专用测试账户与保护测试账本）
 
@@ -95,9 +95,9 @@
 
 ## 6. 测试与交付
 
-- 离线：`python3 -m unittest test_v04.py`（40 项，其中 1 项按 v0.5 更新为跨币种成功断言；v0.5 新增 `test_v05.py` 13 项 + `test_v05_clone_integration.py` 1 项）覆盖：doctor 策略、预演不改状态/不调用 opener、复杂记录拒绝、金额精度、日期时区、币种 rates 与账户约束、账本保护、确认写读回、按旧名称确认改名（BUG-1 回归）、读回目标缺失 pending、APP_RUNNING/quit/restart 触发条件、plan-hash、readback 不匹配 pending、writer 错误、SOURCE_CHANGED、锁冲突、删除、改名矩阵、余额锚点字段/符号/顺序/边界、`-0`/`-0.00` 备注规范化（BUG-2 回归）、确定性锚点 pKey、app_running fail-closed、备份完整树、live/copy 参数构造、schema 类型 flags。
-- Node：`node --test test_realm-reader.cjs`（21 项；新增 recordLookup/accountLookup/accountAnchors/currencyRates/writeContext 等 5 项）。
-- 克隆集成：`ICOST_CLONE_REALM=<隔离克隆> python3 -m unittest test_v04_clone_integration.py`（覆盖按旧名称确认改名、按新名称改回、确定性锚点 ID、`--to -0` 备注）。
+- 离线：`python3 -m unittest tests/test_v04.py`（40 项，其中 1 项按 v0.5 更新为跨币种成功断言；v0.5 新增 `tests/test_v05.py` 13 项 + `tests/test_v05_clone_integration.py` 1 项）覆盖：doctor 策略、预演不改状态/不调用 opener、复杂记录拒绝、金额精度、日期时区、币种 rates 与账户约束、账本保护、确认写读回、按旧名称确认改名（BUG-1 回归）、读回目标缺失 pending、APP_RUNNING/quit/restart 触发条件、plan-hash、readback 不匹配 pending、writer 错误、SOURCE_CHANGED、锁冲突、删除、改名矩阵、余额锚点字段/符号/顺序/边界、`-0`/`-0.00` 备注规范化（BUG-2 回归）、确定性锚点 pKey、app_running fail-closed、备份完整树、live/copy 参数构造、schema 类型 flags。
+- Node：`node --test tests/test_realm-reader.cjs`（21 项；新增 recordLookup/accountLookup/accountAnchors/currencyRates/writeContext 等 5 项）。
+- 克隆集成：`ICOST_CLONE_REALM=<隔离克隆> python3 -m unittest tests/test_v04_clone_integration.py`（覆盖按旧名称确认改名、按新名称改回、确定性锚点 ID、`--to -0` 备注）。
 - 全量（v0.5）：`npm run check && npm test`（Python 169 = 原 156 + v0.5 13；Node 21；skill 13）。
 - 分支：公开仓库已重建为单提交历史（见 `CHANGELOG.md`），不再保留早期特性分支。
 

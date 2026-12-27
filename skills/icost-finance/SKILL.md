@@ -5,7 +5,7 @@ description: 使用本机 iCost CLI 处理个人查账、文字或支付截图�
 
 # iCost 财务管理
 
-把用户的日常表达转成可核对的账目或分析结果。项目目录以实际安装/克隆位置为准（一行安装脚本默认 `~/.icost-cli`），入口为项目内 `bin/icost` 或已链接的全局 `icost` 命令；先读项目 `AGENTS.md`。准确参数以项目 `README.md` 和 `docs/CLI_CONTRACT.md` 为准。
+把用户的日常表达转成可核对的账目或分析结果。项目目录以实际安装/克隆位置为准（一行安装脚本默认 `~/.icost-cli`），入口为项目内 `bin/icost` 或已链接的全局 `icost` 命令；先读项目 `docs/AGENTS.md`。准确参数以项目 `README.md` 和 `docs/CLI_CONTRACT.md` 为准。
 
 ## 已确认的交互约定
 
