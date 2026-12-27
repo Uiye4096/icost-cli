@@ -153,6 +153,27 @@ run_in() {
   fi
 }
 
+ensure_realm_native() {
+  local dir="$1"
+  local native="${dir}/node_modules/realm/prebuilds/node/realm.node"
+  if [ "$DRY_RUN" -eq 1 ] || [ -f "$native" ]; then
+    return 0
+  fi
+  local attempt
+  for attempt in 1 2 3; do
+    warn "Realm native module missing; retrying npm rebuild realm (attempt ${attempt}/3)"
+    if run_in "$dir" env REALM_DISABLE_ANALYTICS=1 npm rebuild realm --foreground-scripts; then
+      if [ -f "$native" ]; then
+        ok "Realm native module installed"
+        return 0
+      fi
+    fi
+    sleep $((attempt * 2))
+  done
+  echo "error: Realm native module was not installed; check network access to GitHub Releases and retry." >&2
+  return 1
+}
+
 choose_link_dir() {
   local candidate
   for candidate in /opt/homebrew/bin /usr/local/bin; do
@@ -229,6 +250,7 @@ fi
 step "3/6" "Installing Node dependencies (Realm 20.2.0)"
 # ---------------------------------------------------------------------------
 run_in "$INSTALL_DIR" env REALM_DISABLE_ANALYTICS=1 npm install --no-audit --no-fund
+ensure_realm_native "$INSTALL_DIR"
 
 # ---------------------------------------------------------------------------
 step "4/6" "Installing prebuilt ARM64 Realm writer (with SHA-256 verification)"

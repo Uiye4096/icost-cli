@@ -362,6 +362,9 @@ class UpdateRunTests(unittest.TestCase):
 
     def test_git_update_runs_documented_sequence(self):
         base = make_root(self.root / 'git', version='1.0.8', method='git')
+        native = base / icost_update.REALM_NATIVE_REL
+        native.parent.mkdir(parents=True)
+        native.write_bytes(b'stub')
         runner = MockRunner()
         with patch.object(icost_update, 'check_for_update', return_value=info_for(base, 'git')), \
              patch.object(icost_update, '_exec', side_effect=runner):
@@ -390,6 +393,9 @@ class UpdateRunTests(unittest.TestCase):
 
     def test_git_update_returns_detached_head_to_main(self):
         base = make_root(self.root / 'detached', version='1.0.8', method='git')
+        native = base / icost_update.REALM_NATIVE_REL
+        native.parent.mkdir(parents=True)
+        native.write_bytes(b'stub')
         detached = subprocess.CompletedProcess([], 1, '', 'fatal: not on a branch')
         runner = MockRunner({('git', '-C', str(base), 'symbolic-ref'): detached})
         with patch.object(icost_update, 'check_for_update', return_value=info_for(base, 'git')), \
@@ -401,6 +407,52 @@ class UpdateRunTests(unittest.TestCase):
         pull_index = [call['command'] for call in runner.calls].index(['git', '-C', str(base), 'pull', '--ff-only', 'origin', 'main'])
         checkout_index = [call['command'] for call in runner.calls].index(['git', '-C', str(base), 'checkout', 'main'])
         self.assertLess(checkout_index, pull_index)
+
+    def test_git_update_retries_missing_realm_native(self):
+        base = make_root(self.root / 'gitretry', version='1.0.8', method='git')
+        native = base / icost_update.REALM_NATIVE_REL
+        runner = MockRunner()
+        state = {'rebuilds': 0}
+
+        def exec_with_native(command, *, cwd=None, env=None, timeout=None):
+            result = runner(command, cwd=cwd, env=env, timeout=timeout)
+            if list(command) == ['npm', 'rebuild', 'realm', '--foreground-scripts']:
+                state['rebuilds'] += 1
+                if state['rebuilds'] == 2:
+                    native.parent.mkdir(parents=True, exist_ok=True)
+                    native.write_bytes(b'stub')
+            return result
+
+        with patch.object(icost_update, 'check_for_update', return_value=info_for(base, 'git')), \
+             patch.object(icost_update, '_exec', side_effect=exec_with_native), \
+             patch.object(icost_update.time, 'sleep') as sleep:
+            result = icost_update.update(base)
+        self.assertEqual(state['rebuilds'], 2)
+        self.assertTrue(native.is_file())
+        rebuild_calls = [call for call in runner.calls if call['command'][:2] == ['npm', 'rebuild']]
+        self.assertEqual(len(rebuild_calls), 2)
+        self.assertEqual(rebuild_calls[0]['cwd'], str(base))
+        self.assertEqual(rebuild_calls[0]['env'].get('REALM_DISABLE_ANALYTICS'), '1')
+        self.assertEqual(sleep.call_count, 1)
+        self.assertEqual(result['steps'][-2:], [
+            'REALM_DISABLE_ANALYTICS=1 npm rebuild realm --foreground-scripts (attempt 2)',
+            './scripts/install-writer.sh --tag v1.1.0',
+        ])
+
+    def test_git_update_fails_when_realm_native_stays_missing(self):
+        base = make_root(self.root / 'gitmissing', version='1.0.8', method='git')
+        runner = MockRunner()
+        with patch.object(icost_update, 'check_for_update', return_value=info_for(base, 'git')), \
+             patch.object(icost_update, '_exec', side_effect=runner), \
+             patch.object(icost_update.time, 'sleep') as sleep:
+            with self.assertRaises(icost.IcostError) as error:
+                icost_update.update(base)
+        self.assertEqual(error.exception.code, 'UPDATE_FAILED')
+        self.assertIn('Realm native module', str(error.exception))
+        rebuild_calls = [call for call in runner.calls if call['command'][:2] == ['npm', 'rebuild']]
+        self.assertEqual(len(rebuild_calls), 3)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertFalse(any(call['command'][0] == './scripts/install-writer.sh' for call in runner.calls))
 
     def test_git_update_dirty_worktree_is_refused_before_pull(self):
         base = make_root(self.root / 'dirty', version='1.0.8', method='git')

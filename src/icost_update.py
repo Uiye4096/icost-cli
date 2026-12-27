@@ -44,6 +44,9 @@ INSTALL_SH_COMMAND = f'curl -fsSL {INSTALL_SH_URL} | bash'
 CHECK_TIMEOUT = 15
 OPEN_ATTEMPTS = 2
 OPEN_RETRY_DELAY = 0.3
+REALM_NATIVE_REL = Path('node_modules/realm/prebuilds/node/realm.node')
+REALM_REBUILD_ATTEMPTS = 3
+REALM_REBUILD_DELAY = 2.0
 COMMAND_TIMEOUT = 900
 VERSION_RE = re.compile(r'^v?(\d+(?:\.\d+)*)$')
 OUTPUT_TAIL = 500
@@ -279,6 +282,24 @@ def _update_homebrew(steps: list[str], timeout: float) -> None:
         steps.append(' '.join(command))
 
 
+def _ensure_realm_native(base: Path, *, env: dict, timeout: float, steps: list[str]) -> None:
+    """prebuild-install downloads realm.node from GitHub Releases; retry transient failures."""
+    native = base / REALM_NATIVE_REL
+    if native.is_file():
+        return
+    for attempt in range(1, REALM_REBUILD_ATTEMPTS + 1):
+        _exec(['npm', 'rebuild', 'realm', '--foreground-scripts'], cwd=base, env=env, timeout=timeout)
+        steps.append(f'REALM_DISABLE_ANALYTICS=1 npm rebuild realm --foreground-scripts (attempt {attempt})')
+        if native.is_file():
+            return
+        if attempt < REALM_REBUILD_ATTEMPTS:
+            time.sleep(REALM_REBUILD_DELAY * attempt)
+    raise IcostError(
+        'UPDATE_FAILED',
+        'Realm native module is missing after npm install; '
+        'check network access to GitHub Releases and retry `icost update`')
+
+
 def _update_git(base: Path, latest_tag: str, steps: list[str], timeout: float) -> None:
     _run_ok(['git', '-C', str(base), 'fetch', '--tags', 'origin'], timeout=timeout)
     steps.append('git fetch --tags origin')
@@ -304,6 +325,8 @@ def _update_git(base: Path, latest_tag: str, steps: list[str], timeout: float) -
     env['REALM_DISABLE_ANALYTICS'] = '1'
     _run_ok(['npm', 'install', '--omit=dev', '--no-audit', '--no-fund'], cwd=base, env=env, timeout=timeout)
     steps.append('REALM_DISABLE_ANALYTICS=1 npm install --omit=dev --no-audit --no-fund')
+    if not (base / REALM_NATIVE_REL).is_file():
+        _ensure_realm_native(base, env=env, timeout=timeout, steps=steps)
     _run_ok(['./scripts/install-writer.sh', '--tag', latest_tag], cwd=base, timeout=timeout)
     steps.append(f'./scripts/install-writer.sh --tag {latest_tag}')
 
