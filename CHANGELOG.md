@@ -6,6 +6,30 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.0.6] - 2026-12-27
+
+### Added
+
+- **面向外部用户的一行安装脚本 `scripts/install.sh`（可执行）**：
+  - 支持 `curl -fsSL https://raw.githubusercontent.com/Uiye4096/icost-cli/main/scripts/install.sh | bash`；参数 `--dir <path>`（默认 `~/.icost-cli`）、`--tag <vX.Y.Z>`（默认自动解析最新 Release 标签，回退 `v1.0.6`）、`--no-link`、`--dry-run` 与 `-h/--help`。
+  - 执行流程：校验 macOS Apple Silicon（`Darwin` + `arm64`）与 `git` / `node` / `npm` / `python3` → 克隆仓库（已有检出则 `git fetch` / `git pull --ff-only` 后切到目标 tag）→ `REALM_DISABLE_ANALYTICS=1 npm install --no-audit --no-fund` → 调用 `./scripts/install-writer.sh --tag <tag> --force` 下载预编译 ARM64 写引擎并校验 `.sha256` → 创建全局 `icost` 软链（优先 `/opt/homebrew/bin`、`/usr/local/bin`，否则 `~/.local/bin` 并提示加入 `PATH`）→ 提示运行 `icost doctor --json` 自检。
+  - `--dry-run` 仅打印将执行的步骤与前置检查结果，不创建或修改任何文件，便于用户审计与自动化验证。
+- **`scripts/install-writer.sh` 默认校验 Release `.sha256`**：未传 `--sha256` 时自动拉取同名 `.sha256` 资产并强制校验，校验文件缺失、格式非法或哈希不匹配均 fail-closed 中止；显式 `--sha256` 支持大小写归一化；默认 tag 升至 `v1.0.6`，保留 `--dest` / `--force`。
+
+### Changed
+
+- **仓库门面与文档重构**：`README.md` 升级为居中 Header + shields.io 徽章组（Latest Release、macOS Apple Silicon、iCost 4.7.0、25 Realm Tables、License: MITNC-1.0）+ 快速导航 + Mermaid 架构图；Homebrew 作为首选安装方式，一行安装脚本与手动克隆作为备选；新增「为什么适合 AI Agent」、分场景常用命令速查表、写入安全模型、响应与退出码，并将完整能力矩阵与验证状态/限制折叠进 `<details>`。
+- `skills/icost-finance/SKILL.md` 更新为通用安装路径表述（默认 `~/.icost-cli`，入口为项目内 `bin/icost` 或全局 `icost`）。
+- GitHub 仓库 Description 与 Topics（`icost`、`macos`、`cli`、`personal-finance`、`realm`、`ai-agent`、`automation`、`accounting`）同步更新。
+- `package.json` 版本升至 `1.0.6`；`native/realm_writer.cpp` 与 CLI 运行时行为无改动。
+
+### Verification
+
+- `bash -n scripts/install.sh scripts/install-writer.sh`、`./scripts/install.sh --dry-run`、`npm run check`、`npm test`（235 项 Python 单元测试、26 项 Node 测试、14 项 skill 测试）全绿。
+- 公开仓库隐私自检零个人路径、零个人邮箱、零真实账目；`bin/icost-realm-writer` 保持 `.gitignore` 不入库，未触碰 live `default.realm`。
+- Release `v1.0.6` 复用已校验零本机路径的 `icost-realm-writer-macos-arm64`（SHA-256 `11584df5dd30857db1e52ec54c770ce3db29049203851ed07b5c37127d761cfe`）与 `.sha256` 资产，未上传本地含路径二进制。
+- 上线后实测 `curl -fsSL https://raw.githubusercontent.com/Uiye4096/icost-cli/main/scripts/install.sh | bash -s -- --dry-run` 返回 0 并输出完整安装步骤。
+
 ## [1.0.5] - 2026-12-27
 
 ### Added
