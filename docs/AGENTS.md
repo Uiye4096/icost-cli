@@ -4,6 +4,7 @@
 
 - CLI 官方 URL 投递默认使用 `open -g -j`，请求隐藏启动且不切前台；单条记账和 CSV 导入均不需要额外传 `--background`（该参数保留兼容）。后续 Agent 使用 `bin/icost` 的预演/确认流程，不另写普通 `open` 命令绕过隐藏启动、意图校验和去重。查询/预演不启动 App；不要为隐藏窗口强制退出或丢弃用户表单。App 自身仍可能显示提示，不能把默认隐藏承诺为绝不弹窗。
 
+- CLI v1.2.0 新增 `icost backups list`（只读白名单扫描）与 `icost backups prune`（默认 dry-run、`--plan-hash --confirm`、删前只读 `reconcile` 健康门禁、`--force` 仅限显式授权）。每次批量写入并核验 `reconcile` 无差额且 `syncStatus=1` 后，主动提醒用户运行 `icost backups prune`；备份根目录中的私有 git bundle、手动文件、符号链接与无效目录永不列出、永不删除。详见 `docs/CLI_CONTRACT.md`「备份管理（v1.2.0）」。
 - 不修改应用包、iCloud/同步设置；真实账目与资产账户只通过已授权的 v0.4 受控写入命令、默认预演且显式确认才可改，并必须先做全量 Data 备份。未经明确授权不得在真实账户上做实验性写入，也不得凭内部方法名虚构 API。
 - 2026-11-03 的直接数据库调查（docs/REALM_WRITE_PLAN.md 与早期私有实验记录）已产出 v0.4 直接 Realm 写入协议；实现与验收见 docs/V04_REALM_WRITES.md。不得扩大写入面到未验证记录类型、账户创建/归档/删除或未经评审的新字段；跨币种改记录时必须按协议重写 rates 并处理账户币种约束。
 - Realm 只读查询始终走私有临时副本；Realm 写入只允许在 iCost 已退出（或 --quit-app/--restart-app 优雅退出）后，经 bin/icost-realm-writer（Realm Core 13.22.0，disable_format_upgrade=true，格式 23 / schema 25101000101 或 26081900101 断言，整文件 SHA-256 锁）执行，绝不直接让当前 Realm JS 指向原库；格式升级仅允许发生在一次性临时副本。

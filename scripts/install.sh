@@ -15,7 +15,7 @@ set -euo pipefail
 
 REPO="Uiye4096/icost-cli"
 REPO_URL="https://github.com/${REPO}.git"
-DEFAULT_TAG="v1.1.0"
+DEFAULT_TAG="v1.2.0"
 
 INSTALL_DIR="${HOME}/.icost-cli"
 TAG=""
@@ -59,7 +59,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --tag)
-      [ $# -ge 2 ] || { echo "error: --tag requires a value such as v1.1.0" >&2; exit 2; }
+      [ $# -ge 2 ] || { echo "error: --tag requires a value such as v1.2.0" >&2; exit 2; }
       TAG="$2"
       TAG_EXPLICIT=1
       shift 2
@@ -117,7 +117,7 @@ if [ -z "$TAG" ]; then
 else
   case "$TAG" in
     v[0-9]*) ;;
-    *) echo "error: --tag must look like v1.1.0 (got '$TAG')" >&2; exit 2 ;;
+    *) echo "error: --tag must look like v1.2.0 (got '$TAG')" >&2; exit 2 ;;
   esac
 fi
 

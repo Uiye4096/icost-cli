@@ -224,6 +224,20 @@ def parser():
     update = commands.add_parser('update', help='Update icost-cli to the latest GitHub release')
     update.add_argument('--check', action='store_true',
                         help='Only check whether a newer release exists; do not install')
+    backups = commands.add_parser('backups', help='List or safely prune full-data write backups')
+    backups_actions = backups.add_subparsers(dest='action', required=True)
+    backups_actions.add_parser('list', help='List whitelisted write backup snapshots (read-only)')
+    prune = backups_actions.add_parser('prune', help='Safely delete old whitelisted write backups (dry-run by default)')
+    prune_mode = prune.add_mutually_exclusive_group()
+    prune_mode.add_argument('--dry-run', action='store_true', help='Preview deletions without touching disk (default)')
+    prune_mode.add_argument('--confirm', action='store_true',
+                            help='Execute deletion; requires --plan-hash from a dry-run preview')
+    prune.add_argument('--keep', type=int, help='Keep the newest N snapshots (default: 3)')
+    prune.add_argument('--older-than', dest='older_than',
+                       help='Only delete snapshots older than <N>d; may combine with --keep')
+    prune.add_argument('--all', action='store_true', help='Select all whitelisted snapshots (same as --keep 0)')
+    prune.add_argument('--plan-hash', help='Dry-run plan hash bound to the planned deletion set')
+    prune.add_argument('--force', action='store_true', help='Skip the reconcile health gate (use with care)')
     for name in ('books', 'accounts', 'categories', 'records', 'currencies'):
         group = commands.add_parser(name)
         actions = group.add_subparsers(dest='action', required=True)
@@ -1086,6 +1100,11 @@ def execute(options, reader, opener, directory):
         result = run_update(check_only=bool(getattr(options, 'check', False)))
         # Keep the standard data envelope and also expose the documented fields at top level.
         return {'status': 'ok', 'data': result, 'meta': {}, **result}
+    if options.command == 'backups':
+        from icost_backups import run_backups_list, run_backups_prune
+        if options.action == 'list':
+            return run_backups_list(options, directory)
+        return run_backups_prune(options, reader, directory)
     if options.command == 'record' and options.action in ('edit', 'delete'):
         from icost_realm import run as run_realm_write
         return run_realm_write('record-' + options.action, options, reader, directory)
@@ -1455,7 +1474,11 @@ def execute(options, reader, opener, directory):
                 'meta': {'catalogSource': 'iCost 4.7.0 supportCurrencyList', 'minorUnitsSource': 'ISO 4217 2026-09-17; legacy BGN=2', 'liveCurrencySettings': False}}
     if options.command == 'records' and options.action == 'import':
         from icost_importer import run_import
-        return run_import(options, write_reader if options.confirm else reader, opener, directory, operation_store, submit)
+        result = run_import(options, write_reader if options.confirm else reader, opener, directory, operation_store, submit)
+        if options.confirm and result.get('status') in ('confirmed', 'already-recorded'):
+            from icost_backups import attach_backup_summary
+            attach_backup_summary(result, directory)
+        return result
     if options.command == 'imports':
         from icost_importer import show_import
         return {'status': 'ok', 'data': show_import(options.batch_id, directory, validate_store, validate_state_file)}
@@ -1464,7 +1487,11 @@ def execute(options, reader, opener, directory):
     if options.command == 'record':
         validate_write_options(options)
         if options.confirm:
-            return submit(options, write_reader, opener, directory)
+            result = submit(options, write_reader, opener, directory)
+            if result.get('status') in ('confirmed', 'already-recorded'):
+                from icost_backups import attach_backup_summary
+                attach_backup_summary(result, directory)
+            return result
         response = read_context(options, reader)
         intent, url = prepare(options, response['data'])
         record = matching_record(response['data'], intent)
@@ -1757,6 +1784,26 @@ def execute(options, reader, opener, directory):
             'allowUntestedEnv': ALLOW_UNTESTED_APP_ENV,
             'updateCommand': 'icost update',
         }
+        from icost_backups import list_report, CLEANUP_HINT, CLEANUP_COMMAND
+        backup_report = list_report(directory)
+        backup_info = {
+            'directory': backup_report['directory'],
+            'count': backup_report['count'],
+            'totalBytes': backup_report['totalBytes'],
+            'totalHuman': backup_report['totalHuman'],
+            'cleanupRecommended': backup_report['cleanupRecommended'],
+            'thresholds': backup_report['thresholds'],
+            'cleanupCommand': CLEANUP_COMMAND,
+        }
+        response['data']['backups'] = backup_info
+        if backup_info['cleanupRecommended']:
+            backup_info['hint'] = CLEANUP_HINT
+            response['data']['hint'] = CLEANUP_HINT
+            response['data']['warnings'] = list(response['data'].get('warnings') or []) + [CLEANUP_HINT]
+            response.setdefault('meta', {}).setdefault('warnings', [])
+            if CLEANUP_HINT not in response['meta']['warnings']:
+                response['meta']['warnings'] = list(response['meta']['warnings']) + [CLEANUP_HINT]
+            response['warnings'] = [CLEANUP_HINT]
         if getattr(options, 'check_update', False):
             from icost_update import check_for_update, update_advice
             try:

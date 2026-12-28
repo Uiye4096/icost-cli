@@ -6,6 +6,31 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.2.0] - 2026-12-28
+
+### Added
+
+- **安全备份管理 `icost backups list / prune`**（`src/icost_backups.py`、`src/icost.py`）：
+  - `backups list`（只读，`--json`）：仅扫描备份根目录（默认 `~/Library/Application Support/icost-cli/backups`，可用 `ICOST_BACKUP_DIR` 覆盖）下的严格白名单快照——必须是直接子目录、非符号链接、`realpath` 严格位于根目录内、名称匹配 `^realm-\d{8}-\d{6}-`，且 `manifest.json` 为可解析 JSON 对象并含合法 `createdAt` 以及 `operation`/`kind`、`sourcePath`/`src`。私有 git bundle（如 `icost-cli-private-history-*.bundle`）、手动文件、符号链接与无效/损坏目录完全忽略，永不列出、永不删除。按 `createdAt` 倒序列出 `id/name/createdAt/operation/sizeBytes/sizeHuman/path`，并汇总 `count`、`totalBytes`、`totalHuman`、`cleanupRecommended`（阈值 `count >= 5` 或 `totalBytes >= 300 MB`）。
+  - `backups prune`（默认 `--dry-run`，0 删除）：支持 `--keep N`（默认 3）、`--older-than <Nd>`（可与 `--keep` 组合取交集）、`--all`（等价 `--keep 0`），互斥/非法参数返回 `INVALID_ARGUMENTS`；输出 `toDelete`/`toKeep`/`deleteCount`/`keepCount`/`reclaimBytes`/`reclaimHuman`/`healthCheck` 与基于待删目录清单及大小的确定性 `planHash`。无待删快照返回 `code: NO_CHANGE`。确认必须传 `--plan-hash <hash> --confirm`（缺失 `PLAN_HASH_REQUIRED`，列表漂移或哈希不符 `PLAN_CHANGED`）。
+  - **删前健康门禁**：默认只读调用现有 `reconcile` 逻辑检查 live Realm 可读且 `accountsMismatched == 0`；不通过时默认拒绝清理并返回 `BACKUP_PRUNE_HEALTH_CHECK_FAILED`，提示先核查账目再删救命备份；仅显式 `--force` 可绕过。实际删除前二次校验白名单并直接 `shutil.rmtree`，返回实际删除清单与释放字节数。
+- **三处 Agent 清理提醒（统一阈值 `count >= 5` 或 `totalBytes >= 300 MB`）**：
+  - `icost doctor --json`：`data.backups` 新增 `directory/count/totalBytes/totalHuman/cleanupRecommended/thresholds/cleanupCommand`；达到阈值时在 `data.backups.hint`、`data.hint`、`data.warnings` 与 `meta.warnings` 附带运行 `icost backups prune` 的明确提示。
+  - 所有 `--confirm` 成功写操作（`record add`、`records import` 以及直接 Realm 写入的 `record edit/delete`、`batch`、`account`、`tags`、`categories`、saving、debt、reimburse、transfer、refund/fee、budget、books、combination、recurring、template、installment 等）统一在返回 `data` 附带轻量 `backupSummary: {count,totalBytes,totalHuman,cleanupRecommended}`；仅达到阈值时附带 `backupHint`，提醒操作 Agent 告知用户在确认账目无误后运行 `icost backups prune`，避免备份无限增长。
+  - `skills/icost-finance/SKILL.md`、`references/reconcile-backups.md` 与 `docs/CLI_CONTRACT.md` 写入：每次批量写入并核验 `reconcile` + `syncStatus=1` 无误后，必须主动提醒用户运行 `icost backups prune`（或按用户授权执行）清理旧快照。
+- 写备份 manifest 增补 `operation` 与 `sourcePath` 字段（保留既有 `kind`/`src` 兼容）；`backups list/prune` 同时接受两套字段，历史备份无需迁移即可识别。
+
+### Changed
+
+- 版本与文档：`package.json` / `package-lock.json` 升至 `1.2.0`；`README.md` 补充 `icost backups list/prune` 简明示例；`docs/CLI_CONTRACT.md` 新增「备份管理（v1.2.0）」章节与命令表；`docs/AGENTS.md`、`skills/icost-finance/`、`scripts/install.sh` 与 `scripts/install-writer.sh`（默认 tag `v1.2.0`）同步更新；新增 `tests/test_backups.py` 并纳入 `npm test`。
+
+### Verification
+
+- `npm run check`、`npm test` 全绿：295 项 Python 单元测试（含 21 项 `test_backups.py`）、28 项 Node 测试、14 项 skill 测试（1 项可选跳过）。
+- 本机只读实测：`./bin/icost backups list --json` 仅返回白名单快照且不列出私有 git bundle（备份目录仅含 bundle → `count=0`）；`./bin/icost backups prune --dry-run --json` 返回 `NO_CHANGE` 且未触碰 bundle；`./bin/icost doctor --json` 含 `data.backups`（0 份、不告警）；`./bin/icost reconcile --json` 32/32 平账（0 mismatch）。
+- 公开仓库隐私自检零个人路径、零个人邮箱、零真实账目；`bin/icost-realm-writer` 保持 `.gitignore` 不入库；未向 live `default.realm` 写入。
+- Release `v1.2.0` 复用已校验零路径 ARM64 写引擎 `icost-realm-writer-macos-arm64`（SHA-256 `f9f0069feffd23bccec79775fef0772c35fe33895a7135aa0a68264f42d8d28f`）与 `.sha256` 资产；Homebrew Tap 与 Magpie skill 同步至 `1.2.0`。
+
 ## [1.1.0] - 2026-12-27
 
 ### Added

@@ -1,6 +1,6 @@
 # Agent 调用契约 v2
 
-适用于 CLI v0.3–v1.1 的 `apiVersion=2`（在 v0.2 基础上增加兼容命令和字段；v0.4 增加直接 Realm 写入命令与 `writePolicy.directRealmWrites`；v0.5 为 `record edit` 增加跨币种 `--rate`、`exchangeRate`/`accountImpact` 字段与 `directRealmWrites.ratePolicy`；v0.6 新增 Tag/分组读写、记录标签/标记/地址选项，分类读写与离线图标库，账户 logo/分组/排序/创建与只读目录命令；v0.7 新增 `saving`/`debt` 读写与 `account archive/unarchive/delete`；v0.8 新增 `reimburse` 报销台账/核销/整组删除、只读 `reconcile`/`dedupe`、以及简单 `transfer edit`/`delete`；v0.9 新增 `refund`/`fee`/`budget`/`book`/`batch`；v1.0 新增 `combination`/`recurring`/`installment`/`template`/`images`/`system` 并收口全部 25 张 Realm 表；v1.1 升级消费分期 `installment create/edit/archive/unarchive/delete` 全自动写入、`account delete --delete-anchors` 与 `reconcile` 分期完整性检查，既有命令形状保持兼容；v1.0.8 将 App 版本校验升级为以 Realm schema 为核心底线、完全兼容 iCost 4.7.x 补丁系列，未实测版本只读放行并附 `meta.warnings`、写入需显式 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`；v1.1.0 新增 `update [--check]`、`doctor --check-update`，并同时支持 iCost 4.7.x（schema `25101000101`）与 iCost 4.8.x（schema `26081900101`））。[历史 v1](CLI_CONTRACT_V1.md)仅作迁移参考。字段类型与金融语义见[数据口径](DATA_SEMANTICS.md)，安装和命令示例见 [README](../README.md)；v0.4–v0.9 见各版本文档，v1.0 完整 25 表覆盖矩阵与二进制铁证见 [V10_COMPLETE_COVERAGE](V10_COMPLETE_COVERAGE.md)，v1.1 消费分期协议见 [V11_INSTALLMENTS](V11_INSTALLMENTS.md)。
+适用于 CLI v0.3–v1.2 的 `apiVersion=2`（在 v0.2 基础上增加兼容命令和字段；v0.4 增加直接 Realm 写入命令与 `writePolicy.directRealmWrites`；v0.5 为 `record edit` 增加跨币种 `--rate`、`exchangeRate`/`accountImpact` 字段与 `directRealmWrites.ratePolicy`；v0.6 新增 Tag/分组读写、记录标签/标记/地址选项，分类读写与离线图标库，账户 logo/分组/排序/创建与只读目录命令；v0.7 新增 `saving`/`debt` 读写与 `account archive/unarchive/delete`；v0.8 新增 `reimburse` 报销台账/核销/整组删除、只读 `reconcile`/`dedupe`、以及简单 `transfer edit`/`delete`；v0.9 新增 `refund`/`fee`/`budget`/`book`/`batch`；v1.0 新增 `combination`/`recurring`/`installment`/`template`/`images`/`system` 并收口全部 25 张 Realm 表；v1.1 升级消费分期 `installment create/edit/archive/unarchive/delete` 全自动写入、`account delete --delete-anchors` 与 `reconcile` 分期完整性检查，既有命令形状保持兼容；v1.0.8 将 App 版本校验升级为以 Realm schema 为核心底线、完全兼容 iCost 4.7.x 补丁系列，未实测版本只读放行并附 `meta.warnings`、写入需显式 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`；v1.1.0 新增 `update [--check]`、`doctor --check-update`，并同时支持 iCost 4.7.x（schema `25101000101`）与 iCost 4.8.x（schema `26081900101`）；v1.2.0 新增只读白名单备份列表 `backups list` 与受控清理 `backups prune`，并在 doctor 与所有 `--confirm` 写操作中附带备份数量/体积和清理提醒）。[历史 v1](CLI_CONTRACT_V1.md)仅作迁移参考。字段类型与金融语义见[数据口径](DATA_SEMANTICS.md)，安装和命令示例见 [README](../README.md)；v0.4–v0.9 见各版本文档，v1.0 完整 25 表覆盖矩阵与二进制铁证见 [V10_COMPLETE_COVERAGE](V10_COMPLETE_COVERAGE.md)，v1.1 消费分期协议见 [V11_INSTALLMENTS](V11_INSTALLMENTS.md)。
 
 ## 调用与版本
 
@@ -24,7 +24,9 @@
 
 | 命令 | 主要参数 | data |
 | --- | --- | --- |
-| doctor | 可选 `--check-update`（默认离网） | realmReadable/realmVersion/nodeVersion/modelsCount/writePolicy/appVersionPolicy[; `--check-update` 时增加 update] |
+| doctor | 可选 `--check-update`（默认离网） | realmReadable/realmVersion/nodeVersion/modelsCount/writePolicy/appVersionPolicy/backups[; `--check-update` 时增加 update] |
+| backups list | 只读；无额外参数 | `{directory, items/backups, count, totalBytes, totalHuman, cleanupRecommended, thresholds}` |
+| backups prune | `--dry-run`（默认）/`--confirm`，`--keep N`，`--older-than Nd`，`--all`，`--plan-hash HASH`，`--force` | 预演计划或实际删除结果（toDelete/toKeep/planHash/healthCheck/deleted/freedBytes 等） |
 | update | `--check`（仅检查不安装）；全部支持 `--json` | 见下文「更新机制」：currentVersion/latestVersion/latestTag/updateAvailable/installMethod/releaseUrl/recommendedCommand 等 |
 | books list | 无（可选 `--all`） | `{items: Book[]}`（首项为内置默认账本 `id:"default", isBuiltinDefault:true`） |
 | currencies list | 无；静态支持表，不读取实时设置 | `{items: [{code,fractionDigits}], defaultCurrency}` |
@@ -115,6 +117,34 @@ v0.4–v1.1 通过受控直接 Realm 写入提供简单记录编辑/软删除、
 - currencies list 是静态公共元数据：meta.catalogSource/minorUnitsSource/liveCurrencySettings=false，不含捕获证明，不表示当前用户启用了所有币种。
 
 批次清单/本地日志不冒充实时快照；成功行可各自附带 meta。meta 缺失不能解释为“尚未投递”或“已同步”。各次分页、各行读回分别捕获，不能组合成一个固定全库快照。
+
+## 备份管理（v1.2.0）
+
+服务对象是每次直接 Realm 写入前生成的完整 `Data` 快照；备份根目录默认为 `~/Library/Application Support/icost-cli/backups`，可用环境变量 `ICOST_BACKUP_DIR` 覆盖（`ICOST_STATE_DIR` 亦会随状态目录迁移）。阈值统一为 `count >= 5` 或 `totalBytes >= 300 * 1024 * 1024`。
+
+### 严格白名单（list 与 prune 共用）
+
+仅同时满足以下条件的直接子目录才被识别为快照，其他内容（私有 git bundle、手动文件、符号链接、缺失或损坏 manifest 的目录等）**完全忽略、永不列出、永不删除**：
+
+1. 必须是备份根目录的直接子目录，且非符号链接，`realpath` 严格位于备份根目录内；
+2. 目录名匹配 `^realm-\d{8}-\d{6}-`；
+3. 目录内 `manifest.json` 为非符号链接文件、可解析为 JSON 对象，含可解析 ISO 时间的 `createdAt`、非空 `operation` 或 `kind`、非空 `sourcePath` 或 `src`；若存在 `entries` 必须为数组。
+
+### `icost backups list --json`
+
+- 只读；按 `createdAt` 倒序返回 `items`（同时以 `backups` 别名提供）数组，每项含 `id/name/createdAt/operation/sourcePath/sizeBytes/sizeHuman/path`；`sizeBytes` 只统计快照内常规文件、不跟随符号链接。
+- 汇总：`directory`、`count`、`totalBytes`、`totalHuman`、`cleanupRecommended`（`count >= 5` 或 `totalBytes >= 300 MB`）、`thresholds`。
+
+### `icost backups prune`
+
+- 策略：默认 `--keep 3`；`--keep N`（非负整数）；`--older-than <N>d`（仅删超过 N 天的快照，可与 `--keep` 组合取交集：既不在最新 N 份内又早于截止时间）；`--all` 等价 `--keep 0`。`--all` 不可与 `--keep`/`--older-than` 组合，非法组合返回 `INVALID_ARGUMENTS`。
+- 默认 `--dry-run` 0 删除，输出：`policy`、`toDelete`（名称数组）/`toDeleteItems`（明细）、`toKeep`/`toKeepItems`、`deleteCount`、`keepCount`、`reclaimBytes`、`reclaimHuman`、`healthCheck`、`planHash`（基于策略与待删目录名+字节数，确定性）。无待删快照时顶层 `code: "NO_CHANGE"`、`data.noChange: true`（`--confirm` 时为无害 no-op）。
+- `--confirm`：有待删项时必须提供与当前重算计划一致的 `--plan-hash`（缺失 `PLAN_HASH_REQUIRED`，漂移/不符 `PLAN_CHANGED`）。删除前默认执行只读健康门禁：调用现有 `reconcile` 逻辑检查 live Realm 可读且 `summary.accountsMismatched == 0`；不通过返回 `BACKUP_PRUNE_HEALTH_CHECK_FAILED` 并拒绝删除，显式 `--force` 才可跳过（`healthCheck.skipped: true, forced: true`）。删除前逐项二次校验白名单并 `shutil.rmtree`，返回 `deleted/deletedItems/deletedCount/freedBytes/freedHuman/skipped/remainingCount/remainingBytes/remainingHuman`。
+
+### 清理提醒与写操作附带信息
+
+- `doctor --json` 的 `data.backups` 为 `{directory, count, totalBytes, totalHuman, cleanupRecommended, thresholds, cleanupCommand}`；达到阈值时 `data.backups.hint`、`data.hint`、`data.warnings[]`、`meta.warnings[]` 与顶层 `warnings[]` 附带运行 `icost backups prune` 的明确提示。
+- 所有 `--confirm` 成功写操作（`record add`、`records import`、直接 Realm 写入系列）在 `data` 中附带 `backupSummary: {count, totalBytes, totalHuman, cleanupRecommended}`；**仅当** `cleanupRecommended` 为 true 时追加 `backupHint`（提醒操作 Agent 告知用户先核验账目再运行 `icost backups prune`）。
 
 ## record add
 

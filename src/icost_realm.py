@@ -1132,7 +1132,9 @@ def backup_realm_data(realm_path: Path, directory: Path, kind: str):
     manifest = {
         'createdAt': dt.datetime.now(dt.timezone.utc).isoformat(),
         'kind': kind,
+        'operation': kind,
         'src': str(src),
+        'sourcePath': str(src),
         'backupDataPath': str(dest),
         'entryCount': len(before),
         'fileCount': sum(1 for e in before if e['type'] == 'file'),
@@ -2373,5 +2375,9 @@ def run(kind, options, reader, directory):
     if kind in ('batch-rollback', 'batch-edit') and options.confirm and not getattr(options, 'plan_hash', None):
         raise IcostError('PLAN_HASH_REQUIRED', f'{kind} requires --plan-hash from a dry-run preview when confirming')
     if options.confirm:
-        return _confirm(kind, options, reader, directory, realm_path)
+        result = _confirm(kind, options, reader, directory, realm_path)
+        if result.get('status') == 'confirmed':
+            from icost_backups import attach_backup_summary
+            attach_backup_summary(result, directory)
+        return result
     return _dry_run(kind, options, reader, directory, realm_path)

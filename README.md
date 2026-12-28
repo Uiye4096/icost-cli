@@ -16,7 +16,7 @@
 
 </div>
 
-> 当前版本 **v1.1.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前版本 **v1.2.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 前提条件
 
@@ -88,6 +88,7 @@ flowchart LR
 | 跨账本查询 | `icost records list --all-books --limit 20 --offset 0 --json` |
 | 全库对账 / 查重 | `icost reconcile --json` · `icost dedupe --window 120 --json` |
 | 升级与自检 | `icost update --check --json` · `icost update` · `icost doctor --json` · `icost doctor --check-update --json` |
+| 备份查看与清理 | `icost backups list --json` · `icost backups prune --dry-run --json` · `icost backups prune --plan-hash <hash> --confirm --json` |
 
 ### 记账、导入与编辑
 
@@ -128,7 +129,7 @@ flowchart LR
 ## 安全护栏与限制
 
 - **默认预演 + 计划绑定**：所有写命令默认 `--dry-run`，显式 `--confirm` 才提交；`--plan-hash` 将确认绑定到已核对计划，`batch` 强制要求。
-- **写前全量备份**：修改前完整备份 iCost `Data` 目录并校验 SHA-256 清单，默认保存在 `~/Library/Application Support/icost-cli/backups/`。
+- **写前全量备份**：修改前完整备份 iCost `Data` 目录并校验 SHA-256 清单，默认保存在 `~/Library/Application Support/icost-cli/backups/`。`icost backups list` 只识别白名单快照（`realm-YYYYMMDD-HHMMSS-*` 且含合法 `manifest.json`），其他文件如私有 git bundle 永不列出/触碰；累计 `>= 5` 份或 `>= 300 MB` 时 `doctor` 与 `--confirm` 写结果会提示清理。`icost backups prune` 默认 `--keep 3` 且仅预演，需 `--plan-hash <hash> --confirm` 才删除，删前默认跑只读 `reconcile` 健康门禁（`--force` 可跳过），建议核验账目无误后再清理。
 - **单事务 + 新鲜读回**：原生写引擎在单事务内校验格式/schema/整文件哈希，提交后用全新快照按稳定 `pKey` 读回，`confirmed` 且 `readbackVerified: true` 才算成功。
 - **版本与 schema 守卫**：以 Realm schema `25101000101`（iCost 4.7.x）与 `26081900101`（iCost 4.8.x）为核心底线，fileFormat 23；`4.7.x` / `4.8.x` 补丁系列完整验证，其他未实测版本仅允许只读并附带 `meta.warnings`，写入需显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`。`icost doctor` 默认 100% 离线；仅显式 `--check-update` 才查询 GitHub Releases。
 - **更新机制**：`icost update` 自动识别 Homebrew Cellar 或 `install.sh` / `git clone` 检出；Homebrew 走 `brew update && brew upgrade Uiye4096/tap/icost-cli`，git 检出先校验工作树干净再 `git pull --ff-only origin main`、重装依赖并拉取对应 Release 的写引擎（仍校验 `.sha256`）。
