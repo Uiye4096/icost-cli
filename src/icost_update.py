@@ -14,8 +14,11 @@ upgrades through the detected install channel:
                 `./scripts/install-writer.sh --tag <latest>`
   * unknown   — nothing is modified; the one-line installer command is suggested.
 
-All network access happens only when this module is invoked explicitly
-(`icost update` / `icost doctor --check-update`); plain `icost doctor` stays offline.
+All explicit network access happens only when this module is invoked explicitly
+(`icost update` / `icost doctor --check-update`); plain `icost doctor` never waits on the network.
+Normal CLI commands consult a 24-hour local cache (`update-check.json`) and, when
+that cache is missing or stale, spawn a detached short-timeout refresh process
+that never blocks the current command or changes its exit status.
 """
 from __future__ import annotations
 
@@ -25,6 +28,8 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -50,6 +55,14 @@ REALM_REBUILD_DELAY = 2.0
 COMMAND_TIMEOUT = 900
 VERSION_RE = re.compile(r'^v?(\d+(?:\.\d+)*)$')
 OUTPUT_TAIL = 500
+CACHE_FILENAME = 'update-check.json'
+CACHE_STATE_RELATIVE = ('Library', 'Application Support', 'icost-cli')
+CACHE_TTL_SECONDS = 24 * 60 * 60
+CACHE_REFRESH_TIMEOUT = 1.5
+UPDATE_COMMAND = 'icost update'
+NO_UPDATE_CHECK_ENV = 'ICOST_NO_UPDATE_CHECK'
+UPDATE_CACHE_PATH_ENV = 'ICOST_UPDATE_CACHE_PATH'
+STATE_DIR_ENV = 'ICOST_STATE_DIR'
 
 
 def normalize_version(value) -> str:
@@ -115,10 +128,10 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def _read_with_retry(opener, request, *, timeout: int):
+def _read_with_retry(opener, request, *, timeout: int, attempts: int = OPEN_ATTEMPTS):
     """Read one response, retrying once on transport-level connection resets/timeouts."""
     last_error = None
-    for attempt in range(OPEN_ATTEMPTS):
+    for attempt in range(attempts):
         try:
             with opener(request, timeout=timeout) as response:
                 return response.read()
@@ -126,12 +139,12 @@ def _read_with_retry(opener, request, *, timeout: int):
             raise
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             last_error = error
-            if attempt + 1 < OPEN_ATTEMPTS:
+            if attempt + 1 < attempts:
                 time.sleep(OPEN_RETRY_DELAY)
     raise last_error
 
 
-def _fetch_web_latest(*, timeout: int = CHECK_TIMEOUT) -> dict:
+def _fetch_web_latest(*, timeout: int = CHECK_TIMEOUT, attempts: int = OPEN_ATTEMPTS) -> dict:
     """Fallback when the unauthenticated GitHub API is rate limited (HTTP 403/429).
 
     The public /releases/latest page answers with a 302 to /releases/tag/<tag>,
@@ -141,7 +154,7 @@ def _fetch_web_latest(*, timeout: int = CHECK_TIMEOUT) -> dict:
     request = urllib.request.Request(WEB_LATEST_URL, headers={'User-Agent': 'icost-cli'})
     location = ''
     last_error = None
-    for attempt in range(OPEN_ATTEMPTS):
+    for attempt in range(attempts):
         try:
             with opener.open(request, timeout=timeout) as response:
                 location = response.headers.get('Location') or response.geturl()
@@ -155,7 +168,7 @@ def _fetch_web_latest(*, timeout: int = CHECK_TIMEOUT) -> dict:
             raise
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             last_error = error
-            if attempt + 1 < OPEN_ATTEMPTS:
+            if attempt + 1 < attempts:
                 time.sleep(OPEN_RETRY_DELAY)
     if last_error is not None:
         raise last_error
@@ -172,7 +185,8 @@ def _fetch_web_latest(*, timeout: int = CHECK_TIMEOUT) -> dict:
     }
 
 
-def fetch_latest_release(*, urlopen=None, timeout: int = CHECK_TIMEOUT) -> dict:
+def fetch_latest_release(*, urlopen=None, timeout: int = CHECK_TIMEOUT,
+                         attempts: int = OPEN_ATTEMPTS) -> dict:
     opener = urlopen or urllib.request.urlopen
     try:
         version = current_version()
@@ -188,14 +202,14 @@ def fetch_latest_release(*, urlopen=None, timeout: int = CHECK_TIMEOUT) -> dict:
         headers['Authorization'] = f'Bearer {token.strip()}'
     request = urllib.request.Request(RELEASES_API, headers=headers)
     try:
-        body = _read_with_retry(opener, request, timeout=timeout)
+        body = _read_with_retry(opener, request, timeout=timeout, attempts=attempts)
         if isinstance(body, bytes):
             body = body.decode('utf-8')
         payload = json.loads(body)
     except urllib.error.HTTPError as error:
         if error.code in (403, 429) or 500 <= error.code < 600:
             try:
-                return _fetch_web_latest(timeout=timeout)
+                return _fetch_web_latest(timeout=timeout, attempts=attempts)
             except Exception as fallback_error:
                 raise IcostError(
                     'UPDATE_CHECK_FAILED',
@@ -207,7 +221,7 @@ def fetch_latest_release(*, urlopen=None, timeout: int = CHECK_TIMEOUT) -> dict:
         # API connections can reset independently of github.com; the public
         # releases/latest redirect is a no-quota fallback for the same check.
         try:
-            return _fetch_web_latest(timeout=timeout)
+            return _fetch_web_latest(timeout=timeout, attempts=attempts)
         except Exception as fallback_error:
             raise IcostError(
                 'UPDATE_CHECK_FAILED',
@@ -231,11 +245,198 @@ def fetch_latest_release(*, urlopen=None, timeout: int = CHECK_TIMEOUT) -> dict:
     }
 
 
+def update_check_disabled() -> bool:
+    value = os.environ.get(NO_UPDATE_CHECK_ENV, '')
+    return value.strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _expand_user_path(value: str) -> Path | None:
+    try:
+        return Path(value).expanduser()
+    except (RuntimeError, OSError, ValueError):
+        return None
+
+
+def update_cache_path() -> Path:
+    """Return the local update-check cache file path (never inside backups/)."""
+    override = os.environ.get(UPDATE_CACHE_PATH_ENV, '').strip()
+    if override:
+        return Path(override).expanduser()
+    state_override = os.environ.get(STATE_DIR_ENV, '').strip()
+    if state_override:
+        expanded = _expand_user_path(state_override)
+        if expanded is not None:
+            return expanded / CACHE_FILENAME
+    home = _expand_user_path('~')
+    if home is None:
+        home = Path.home()
+    return home.joinpath(*CACHE_STATE_RELATIVE) / CACHE_FILENAME
+
+
+def _parse_timestamp(value):
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if text.endswith('Z'):
+        text = text[:-1] + '+00:00'
+    try:
+        parsed = dt.datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+    return parsed.astimezone(dt.timezone.utc)
+
+
+def _normalize_cache_payload(payload):
+    if not isinstance(payload, dict):
+        return None
+    checked_at = payload.get('checkedAt')
+    latest = payload.get('latestVersion')
+    release_url = payload.get('releaseUrl')
+    if not isinstance(checked_at, str) or _parse_timestamp(checked_at) is None:
+        return None
+    if not isinstance(latest, str) or not isinstance(release_url, str) or not release_url.strip():
+        return None
+    try:
+        latest = normalize_version(latest)
+    except IcostError:
+        return None
+    return {'checkedAt': checked_at.strip(), 'latestVersion': latest,
+            'releaseUrl': release_url.strip()}
+
+
+def read_update_cache(path: Path | None = None) -> dict | None:
+    try:
+        target = Path(path) if path is not None else update_cache_path()
+        payload = json.loads(target.read_text(encoding='utf-8'))
+    except Exception:
+        return None
+    return _normalize_cache_payload(payload)
+
+
+def fresh_update_cache(path: Path | None = None, *, now=None,
+                       ttl: float = CACHE_TTL_SECONDS) -> dict | None:
+    payload = read_update_cache(path)
+    if payload is None:
+        return None
+    checked = _parse_timestamp(payload['checkedAt'])
+    if checked is None:
+        return None
+    current_time = now or dt.datetime.now(dt.timezone.utc)
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=dt.timezone.utc)
+    age = (current_time.astimezone(dt.timezone.utc) - checked).total_seconds()
+    if age < 0 or age >= ttl:
+        return None
+    return payload
+
+
+def write_update_cache(latest_version: str, release_url: str, *, path: Path | None = None,
+                       checked_at: dt.datetime | None = None) -> bool:
+    try:
+        target = Path(path) if path is not None else update_cache_path()
+        normalized = normalize_version(latest_version)
+        if not isinstance(release_url, str) or not release_url.strip():
+            return False
+        moment = checked_at or dt.datetime.now(dt.timezone.utc)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=dt.timezone.utc)
+        payload = {
+            'checkedAt': moment.astimezone(dt.timezone.utc).isoformat(),
+            'latestVersion': normalized,
+            'releaseUrl': release_url.strip(),
+        }
+        target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        descriptor, temporary = tempfile.mkstemp(
+            prefix=f'.{target.name}.', suffix='.tmp', dir=str(target.parent))
+        try:
+            with os.fdopen(descriptor, 'w', encoding='utf-8') as handle:
+                json.dump(payload, handle, ensure_ascii=False, separators=(',', ':'))
+                handle.write('\n')
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.chmod(temporary, 0o600)
+            os.replace(temporary, target)
+        except Exception:
+            try:
+                os.unlink(temporary)
+            except OSError:
+                pass
+            raise
+        return True
+    except Exception:
+        return False
+
+
+def refresh_update_cache(*, path: Path | None = None, urlopen=None,
+                         timeout: float = CACHE_REFRESH_TIMEOUT) -> bool:
+    try:
+        release = fetch_latest_release(urlopen=urlopen, timeout=timeout, attempts=1)
+        return write_update_cache(release.get('version'), release.get('url'), path=path)
+    except Exception:
+        return False
+
+
+def spawn_update_refresh(path: Path | None = None) -> bool:
+    try:
+        target = Path(path) if path is not None else update_cache_path()
+        env = dict(os.environ)
+        env[UPDATE_CACHE_PATH_ENV] = str(target)
+        # Automatic background refreshes never forward user GitHub credentials.
+        env.pop('GITHUB_TOKEN', None)
+        env.pop('GH_TOKEN', None)
+        subprocess.Popen(
+            [sys.executable or 'python3', str(Path(__file__).resolve()), '--refresh-cache'],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            close_fds=True, start_new_session=True, env=env)
+        return True
+    except Exception:
+        return False
+
+
+def build_update_hint(current: str, latest: str, release_url: str) -> dict:
+    message = f'Update available: v{current} → v{latest} (run: {UPDATE_COMMAND})'
+    return {
+        'currentVersion': current,
+        'latestVersion': latest,
+        'releaseUrl': release_url,
+        'command': UPDATE_COMMAND,
+        'message': message,
+    }
+
+
+def auto_update_hint(command: str | None = None, *, path: Path | None = None,
+                     now=None, current: str | None = None) -> dict | None:
+    """Read the 24h cache; if stale/missing, spawn a detached refresh and return None."""
+    if update_check_disabled() or command == 'update':
+        return None
+    try:
+        target = Path(path) if path is not None else update_cache_path()
+        cache = fresh_update_cache(target, now=now)
+    except Exception:
+        return None
+    if cache is not None:
+        try:
+            version = current or current_version()
+            if is_newer(cache['latestVersion'], version):
+                return build_update_hint(version, cache['latestVersion'], cache['releaseUrl'])
+        except Exception:
+            return None
+        return None
+    try:
+        spawn_update_refresh(target)
+    except Exception:
+        pass
+    return None
+
+
 def check_for_update(root: Path | None = None, *, urlopen=None, timeout: int = CHECK_TIMEOUT) -> dict:
     base = root or ROOT
     version = current_version(base)
     method = detect_install_method(base)
     release = fetch_latest_release(urlopen=urlopen, timeout=timeout)
+    write_update_cache(release['version'], release['url'])
     return {
         'currentVersion': version,
         'latestVersion': release['version'],
@@ -358,3 +559,13 @@ def update(root: Path | None = None, *, check_only: bool = False, urlopen=None,
     except IcostError:
         result['updatedVersion'] = info['latestVersion']
     return result
+
+
+if __name__ == '__main__':
+    if '--refresh-cache' in sys.argv[1:]:
+        try:
+            if not update_check_disabled():
+                refresh_update_cache()
+        except Exception:
+            pass
+        raise SystemExit(0)

@@ -1924,7 +1924,38 @@ def main(argv=None, *, reader=None, opener=None, directory=None):
                                'openedUrl': True if delivered else None, 'causeCode': error_code}}
             code = 2
     result['apiVersion'] = API_VERSION
-    print(json.dumps(result, ensure_ascii=False, indent=None if json_output else 2))
+    update_hint = None
+    if result.get('status') != 'error':
+        try:
+            from icost_update import auto_update_hint
+            update_hint = auto_update_hint(getattr(options, 'command', None))
+        except Exception:
+            update_hint = None
+        if update_hint is not None:
+            meta = result.get('meta')
+            if not isinstance(meta, dict):
+                meta = {}
+                result['meta'] = meta
+            meta['updateHint'] = update_hint
+            if not json_output and sys.stderr is not None:
+                try:
+                    print(f"[icost-cli] {update_hint['message']}", file=sys.stderr)
+                except UnicodeEncodeError:
+                    try:
+                        line = f"[icost-cli] {update_hint['message']}".replace('→', '->')
+                        print(line.encode('ascii', 'replace').decode('ascii'), file=sys.stderr)
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+    indent = None if json_output else 2
+    output = json.dumps(result, ensure_ascii=False, indent=indent)
+    encoding = getattr(sys.stdout, 'encoding', None) or 'utf-8'
+    try:
+        output.encode(encoding)
+    except (UnicodeEncodeError, LookupError):
+        output = json.dumps(result, ensure_ascii=True, indent=indent)
+    print(output)
     return code
 
 

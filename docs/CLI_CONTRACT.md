@@ -1,6 +1,6 @@
 # Agent 调用契约 v2
 
-适用于 CLI v0.3–v1.2 的 `apiVersion=2`（在 v0.2 基础上增加兼容命令和字段；v0.4 增加直接 Realm 写入命令与 `writePolicy.directRealmWrites`；v0.5 为 `record edit` 增加跨币种 `--rate`、`exchangeRate`/`accountImpact` 字段与 `directRealmWrites.ratePolicy`；v0.6 新增 Tag/分组读写、记录标签/标记/地址选项，分类读写与离线图标库，账户 logo/分组/排序/创建与只读目录命令；v0.7 新增 `saving`/`debt` 读写与 `account archive/unarchive/delete`；v0.8 新增 `reimburse` 报销台账/核销/整组删除、只读 `reconcile`/`dedupe`、以及简单 `transfer edit`/`delete`；v0.9 新增 `refund`/`fee`/`budget`/`book`/`batch`；v1.0 新增 `combination`/`recurring`/`installment`/`template`/`images`/`system` 并收口全部 25 张 Realm 表；v1.1 升级消费分期 `installment create/edit/archive/unarchive/delete` 全自动写入、`account delete --delete-anchors` 与 `reconcile` 分期完整性检查，既有命令形状保持兼容；v1.0.8 将 App 版本校验升级为以 Realm schema 为核心底线、完全兼容 iCost 4.7.x 补丁系列，未实测版本只读放行并附 `meta.warnings`、写入需显式 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`；v1.1.0 新增 `update [--check]`、`doctor --check-update`，并同时支持 iCost 4.7.x（schema `25101000101`）与 iCost 4.8.x（schema `26081900101`）；v1.2.0 新增只读白名单备份列表 `backups list` 与受控清理 `backups prune`，并在 doctor 与所有 `--confirm` 写操作中附带备份数量/体积和清理提醒）。[历史 v1](CLI_CONTRACT_V1.md)仅作迁移参考。字段类型与金融语义见[数据口径](DATA_SEMANTICS.md)，安装和命令示例见 [README](../README.md)；v0.4–v0.9 见各版本文档，v1.0 完整 25 表覆盖矩阵与二进制铁证见 [V10_COMPLETE_COVERAGE](V10_COMPLETE_COVERAGE.md)，v1.1 消费分期协议见 [V11_INSTALLMENTS](V11_INSTALLMENTS.md)。
+适用于 CLI v0.3–v1.2 的 `apiVersion=2`（在 v0.2 基础上增加兼容命令和字段；v0.4 增加直接 Realm 写入命令与 `writePolicy.directRealmWrites`；v0.5 为 `record edit` 增加跨币种 `--rate`、`exchangeRate`/`accountImpact` 字段与 `directRealmWrites.ratePolicy`；v0.6 新增 Tag/分组读写、记录标签/标记/地址选项，分类读写与离线图标库，账户 logo/分组/排序/创建与只读目录命令；v0.7 新增 `saving`/`debt` 读写与 `account archive/unarchive/delete`；v0.8 新增 `reimburse` 报销台账/核销/整组删除、只读 `reconcile`/`dedupe`、以及简单 `transfer edit`/`delete`；v0.9 新增 `refund`/`fee`/`budget`/`book`/`batch`；v1.0 新增 `combination`/`recurring`/`installment`/`template`/`images`/`system` 并收口全部 25 张 Realm 表；v1.1 升级消费分期 `installment create/edit/archive/unarchive/delete` 全自动写入、`account delete --delete-anchors` 与 `reconcile` 分期完整性检查，既有命令形状保持兼容；v1.0.8 将 App 版本校验升级为以 Realm schema 为核心底线、完全兼容 iCost 4.7.x 补丁系列，未实测版本只读放行并附 `meta.warnings`、写入需显式 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`；v1.1.0 新增 `update [--check]`、`doctor --check-update`，并同时支持 iCost 4.7.x（schema `25101000101`）与 iCost 4.8.x（schema `26081900101`）；v1.2.0 新增只读白名单备份列表 `backups list` 与受控清理 `backups prune`，并在 doctor 与所有 `--confirm` 写操作中附带备份数量/体积和清理提醒；v1.2.1 新增 24 小时本地更新缓存与轻量 `meta.updateHint` / stderr 提醒，缓存过期时后台异步刷新且不阻塞命令）。[历史 v1](CLI_CONTRACT_V1.md)仅作迁移参考。字段类型与金融语义见[数据口径](DATA_SEMANTICS.md)，安装和命令示例见 [README](../README.md)；v0.4–v0.9 见各版本文档，v1.0 完整 25 表覆盖矩阵与二进制铁证见 [V10_COMPLETE_COVERAGE](V10_COMPLETE_COVERAGE.md)，v1.1 消费分期协议见 [V11_INSTALLMENTS](V11_INSTALLMENTS.md)。
 
 ## 调用与版本
 
@@ -27,7 +27,7 @@
 | doctor | 可选 `--check-update`（默认离网） | realmReadable/realmVersion/nodeVersion/modelsCount/writePolicy/appVersionPolicy/backups[; `--check-update` 时增加 update] |
 | backups list | 只读；无额外参数 | `{directory, items/backups, count, totalBytes, totalHuman, cleanupRecommended, thresholds}` |
 | backups prune | `--dry-run`（默认）/`--confirm`，`--keep N`，`--older-than Nd`，`--all`，`--plan-hash HASH`，`--force` | 预演计划或实际删除结果（toDelete/toKeep/planHash/healthCheck/deleted/freedBytes 等） |
-| update | `--check`（仅检查不安装）；全部支持 `--json` | 见下文「更新机制」：currentVersion/latestVersion/latestTag/updateAvailable/installMethod/releaseUrl/recommendedCommand 等 |
+| update | `--check`（仅检查不安装）；全部支持 `--json` | 见下文「更新机制」：currentVersion/latestVersion/latestTag/updateAvailable/installMethod/releaseUrl/recommendedCommand 等；成功后刷新本地更新缓存 |
 | books list | 无（可选 `--all`） | `{items: Book[]}`（首项为内置默认账本 `id:"default", isBuiltinDefault:true`） |
 | currencies list | 无；静态支持表，不读取实时设置 | `{items: [{code,fractionDigits}], defaultCurrency}` |
 | accounts list | --currency CODE，--all | `{items: Account[]}` |
@@ -70,7 +70,7 @@ v0.4–v1.1 通过受控直接 Realm 写入提供简单记录编辑/软删除、
 
 ## 更新机制（v1.1.0）
 
-`icost update` 与 `icost doctor --check-update` 是仅有的联网命令；`icost doctor` 默认保持 100% 离线。
+显式联网命令为 `icost update` 与 `icost doctor --check-update`；常规命令仅读本地缓存，缓存过期时由独立分离的后台进程刷新（当前命令不等待网络、不改变退出码），设置 `ICOST_NO_UPDATE_CHECK=1` 可完全关闭自动检查。`icost doctor` 主命令不等待任何网络结果。
 
 ### `icost update --check` / `icost update`
 
@@ -86,8 +86,17 @@ v0.4–v1.1 通过受控直接 Realm 写入提供简单记录编辑/软删除、
 
 ### `icost doctor --check-update`
 
-- 不传 `--check-update` 时 `doctor` 完全不联网、不访问 GitHub。
-- 传入 `--check-update` 时在 `data.update` 附加与 `update --check` 相同的检查结果（`checked:true`）及 `advice` 人类可读建议；若检查失败，`doctor` 仍返回 `status=ok`，`data.update` 为 `{checked:false, error:{code,message}, advice}`。
+- 不传 `--check-update` 时 `doctor` 主命令不等待网络、不访问 GitHub；若本地更新缓存过期或缺失，仅会启动独立后台刷新进程（不影响 doctor 输出与退出码）。
+- 传入 `--check-update` 时在 `data.update` 附加与 `update --check` 相同的检查结果（`checked:true`）及 `advice` 人类可读建议；成功查询后同时刷新本地更新缓存；若检查失败，`doctor` 仍返回 `status=ok`，`data.update` 为 `{checked:false, error:{code,message}, advice}`。
+
+### 更新提醒与本地缓存（v1.2.1）
+
+- **缓存文件**：默认 `~/Library/Application Support/icost-cli/update-check.json`；可用 `ICOST_UPDATE_CACHE_PATH` 覆盖，设置 `ICOST_STATE_DIR` 时随状态目录迁移；**绝不位于 `backups/` 下**。JSON 结构固定为 `{checkedAt, latestVersion, releaseUrl}`（`checkedAt` 为 ISO 8601 UTC，`latestVersion` 为无 `v` 前缀点分版本），TTL 默认 **24 小时（86400s）**，通过临时文件 + `os.replace` 原子写入，权限 `0600`。
+- **JSON 提醒**：普通命令（`icost update` 除外）若有效缓存（`0 <= age < 24h`）满足 `latestVersion > currentVersion`，在响应 `meta.updateHint` 附加 `{currentVersion, latestVersion, releaseUrl, command: "icost update", message}`；同版本、更旧版本、无有效缓存或 `ICOST_NO_UPDATE_CHECK=1` 时不输出该字段（不刷屏）。错误响应（`status: "error"`）不附加 `updateHint`。
+- **文本提醒**：未传 `--json` 且存在 `updateHint` 时，向 `stderr` 打印一行 `[icost-cli] Update available: v<current> → v<latest> (run: icost update)`；`stdout` 仍是完整可解析 JSON，不混入提示文本。
+- **非阻塞刷新**：缓存有效时零网络请求、不启动子进程；缓存过期、缺失或损坏（JSON 非法、字段类型错误、非法版本、时间戳无法解析、未来时间、路径为目录等）时，应用 `subprocess.Popen` 启动独立分离的后台进程（短超时：单次尝试 1.5s、API 与 web 回退各最多一次；`stdin/stdout/stderr` 重定向 `/dev/null`、`start_new_session=True`）刷新缓存。当前命令不等待后台结果、下一次命令生效；断网、超时、权限、写入失败全部静默吞掉，绝不改变当前命令退出码。设置 `ICOST_NO_UPDATE_CHECK=1`（或 `true`/`yes`/`on`）完全禁用提醒与后台刷新；显式 `icost update` 跳过自动提醒。
+- **显式检查刷新缓存**：`icost update --check`、`icost update` 与 `icost doctor --check-update` 成功查询 GitHub Releases 后顺手写入同一缓存文件；查询失败时保留旧缓存。
+- **测试隔离**：`npm test` 默认注入 `ICOST_NO_UPDATE_CHECK=1`，各 Python 测试模块也在导入时 `setdefault` 该变量（单独运行测试亦然）；`tests/test_update.py` 与 `tests/test_update_cache.py` 通过 `ICOST_UPDATE_CACHE_PATH` 指向临时目录，不读写真实 home 缓存，也不向真实 GitHub 发起后台请求。
 
 ### 通用状态
 
@@ -115,6 +124,7 @@ v0.4–v1.1 通过受控直接 Realm 写入提供简单记录编辑/软删除、
 - 记录列表另带 dateTimezone=Asia/Shanghai、dateInterval=[from,to)。
 - 账户命令另带 accountActiveStatus=1、balanceVerification=unverified；default list 只含 status=1 且未隐藏/归档，--all/show 不按活动状态排除。原始 preferBookKey 不改写为猜测的所有权。
 - currencies list 是静态公共元数据：meta.catalogSource/minorUnitsSource/liveCurrencySettings=false，不含捕获证明，不表示当前用户启用了所有币种。
+- updateHint（v1.2.1）：仅当 24 小时本地缓存有效且 `latestVersion > currentVersion` 时出现，结构为 `{currentVersion, latestVersion, releaseUrl, command: "icost update", message}`；无新版时省略。文本模式对应 stderr 一行提示，不写入 stdout。
 
 批次清单/本地日志不冒充实时快照；成功行可各自附带 meta。meta 缺失不能解释为“尚未投递”或“已同步”。各次分页、各行读回分别捕获，不能组合成一个固定全库快照。
 

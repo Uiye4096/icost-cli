@@ -16,7 +16,7 @@
 
 </div>
 
-> 当前版本 **v1.2.0**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前版本 **v1.2.1**，变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 前提条件
 
@@ -49,10 +49,12 @@ icost doctor --json
 ```sh
 icost update --check   # 仅检查是否有新版（不安装）
 icost update           # 升级并安装对应的预编译写引擎
-icost doctor --check-update --json   # 自检时顺带检查更新（默认 doctor 完全离线）
+icost doctor --check-update --json   # 自检时顺带检查更新（默认 doctor 主命令不等待网络）
 ```
 
 Homebrew 用户也可直接运行 `brew update && brew upgrade Uiye4096/tap/icost-cli`。
+
+常规命令会读取 24 小时本地更新缓存 `~/Library/Application Support/icost-cli/update-check.json`（`ICOST_UPDATE_CACHE_PATH` 可覆盖，绝不放在 `backups/` 下）：缓存有效且发现新版时，`--json` 输出在 `meta.updateHint` 附带 `{currentVersion, latestVersion, releaseUrl, command, message}`，文本模式向 stderr 打印一行 `[icost-cli] Update available: v… → v… (run: icost update)`，不污染 stdout；缓存过期、缺失或损坏时后台独立短超时刷新，不阻塞当前命令、不影响退出码，下一次命令生效。设置 `ICOST_NO_UPDATE_CHECK=1` 可完全关闭自动检查。
 
 手动安装步骤与从源码编译写引擎：见 [scripts/install.sh](scripts/install.sh) 与 [scripts/build_realm_writer.sh](scripts/build_realm_writer.sh)。
 
@@ -131,8 +133,8 @@ flowchart LR
 - **默认预演 + 计划绑定**：所有写命令默认 `--dry-run`，显式 `--confirm` 才提交；`--plan-hash` 将确认绑定到已核对计划，`batch` 强制要求。
 - **写前全量备份**：修改前完整备份 iCost `Data` 目录并校验 SHA-256 清单，默认保存在 `~/Library/Application Support/icost-cli/backups/`。`icost backups list` 只识别白名单快照（`realm-YYYYMMDD-HHMMSS-*` 且含合法 `manifest.json`），其他文件如私有 git bundle 永不列出/触碰；累计 `>= 5` 份或 `>= 300 MB` 时 `doctor` 与 `--confirm` 写结果会提示清理。`icost backups prune` 默认 `--keep 3` 且仅预演，需 `--plan-hash <hash> --confirm` 才删除，删前默认跑只读 `reconcile` 健康门禁（`--force` 可跳过），建议核验账目无误后再清理。
 - **单事务 + 新鲜读回**：原生写引擎在单事务内校验格式/schema/整文件哈希，提交后用全新快照按稳定 `pKey` 读回，`confirmed` 且 `readbackVerified: true` 才算成功。
-- **版本与 schema 守卫**：以 Realm schema `25101000101`（iCost 4.7.x）与 `26081900101`（iCost 4.8.x）为核心底线，fileFormat 23；`4.7.x` / `4.8.x` 补丁系列完整验证，其他未实测版本仅允许只读并附带 `meta.warnings`，写入需显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`。`icost doctor` 默认 100% 离线；仅显式 `--check-update` 才查询 GitHub Releases。
-- **更新机制**：`icost update` 自动识别 Homebrew Cellar 或 `install.sh` / `git clone` 检出；Homebrew 走 `brew update && brew upgrade Uiye4096/tap/icost-cli`，git 检出先校验工作树干净再 `git pull --ff-only origin main`、重装依赖并拉取对应 Release 的写引擎（仍校验 `.sha256`）。
+- **版本与 schema 守卫**：以 Realm schema `25101000101`（iCost 4.7.x）与 `26081900101`（iCost 4.8.x）为核心底线，fileFormat 23；`4.7.x` / `4.8.x` 补丁系列完整验证，其他未实测版本仅允许只读并附带 `meta.warnings`，写入需显式设置 `ICOST_ALLOW_UNTESTED_APP_VERSION=1`。`icost doctor` 主命令不等待网络、仅显式 `--check-update` 才实时查询 GitHub Releases；常规命令只读 24 小时本地更新缓存，缓存过期时由独立后台进程异步刷新（不阻塞、不影响退出码）。
+- **更新机制**：`icost update` 自动识别 Homebrew Cellar 或 `install.sh` / `git clone` 检出；Homebrew 走 `brew update && brew upgrade Uiye4096/tap/icost-cli`，git 检出先校验工作树干净再 `git pull --ff-only origin main`、重装依赖并拉取对应 Release 的写引擎（仍校验 `.sha256`）。常规命令仅读 24 小时本地更新缓存并在有新版时附带轻量 `meta.updateHint`/stderr 单行提醒；后台异步刷新不阻塞命令，`ICOST_NO_UPDATE_CHECK=1` 可禁用。
 - **边界清晰**：转账、活跃报销、分期、组合单等复杂记录拒绝直接改删并提示回 iCost App；仅 OSS 图片上传/删除不支持写入（`IMAGE_WRITE_UNSUPPORTED`）。
 
 ## 更多文档

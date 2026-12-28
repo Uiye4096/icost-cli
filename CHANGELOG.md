@@ -6,6 +6,28 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.2.1] - 2026-12-28
+
+### Added
+
+- **24 小时本地缓存的轻量自动更新提醒**（`src/icost_update.py`、`src/icost.py`）：
+  - 缓存文件默认位于 `~/Library/Application Support/icost-cli/update-check.json`（可用 `ICOST_UPDATE_CACHE_PATH` 覆盖，`ICOST_STATE_DIR` 亦随状态目录迁移；绝不放入 `backups/`），结构固定为 `{checkedAt, latestVersion, releaseUrl}`，TTL 默认 **24 小时（86400s）**，原子写入且权限 `0600`。
+  - **零阻塞刷新**：缓存有效（< 24h）时零网络请求、仅读本地文件；若 `latestVersion > currentVersion`，`--json` 模式在 `meta.updateHint` 附带 `{currentVersion, latestVersion, releaseUrl, command: "icost update", message}`，文本模式向 `stderr` 打印一行 `[icost-cli] Update available: v… → v… (run: icost update)`，`stdout` 保持可解析 JSON、不混入提示文本；同版本或更旧版本不输出 `updateHint`。
+  - 缓存过期、缺失或损坏时，通过 `subprocess.Popen` 启动独立分离的后台短超时刷新进程（单次尝试 1.5s）写回缓存（`/dev/null` 三路标准流、`start_new_session`），当前命令 0ms 不等待、永不拖慢命令，下一次命令即生效；断网/超时/权限/解析异常全部静默吞掉，绝不影响退出码。设置 `ICOST_NO_UPDATE_CHECK=1` 完全禁用自动检查与后台刷新（`npm test` 默认注入该变量隔离真实 GitHub 请求）；显式运行 `icost update` 时跳过自动提醒，避免重复检查。
+  - 显式 `icost update --check` / `icost doctor --check-update` 成功查询后顺手刷新同一缓存文件；查询失败保留旧缓存。
+- 新增 `tests/test_update_cache.py`（29 项离线单测）覆盖：24h 缓存命中零网络返回 `updateHint`、同版本/更旧版本与 23h59m/精确 24h 边界、过期/未来时间戳、`ICOST_NO_UPDATE_CHECK=1/true/yes/on` 禁用、损坏缓存/目录路径/无效 `~` 展开/断网/写入失败静默容错、后台 `Popen` 分离参数与凭据剥离、错误响应不附带 `updateHint`、stderr 关闭/断管不污染 stdout、ASCII stdout 下 JSON 仍可解析、显式 `update --check`/`update`/`doctor --check-update` 刷新缓存且失败保留旧缓存、`update` 不重复自动检查、文本 stderr 提示与 stdout JSON 干净、默认缓存路径不在 `backups/`。
+
+### Changed
+
+- 版本与文档：`package.json` / `package-lock.json` 升至 `1.2.1`；`README.md` 补充 24 小时更新缓存与提醒说明；`docs/CLI_CONTRACT.md` 新增「更新提醒与本地缓存（v1.2.1）」章节并更新 `meta.updateHint` 契约；`docs/AGENTS.md`、`skills/icost-finance/SKILL.md`、`scripts/install.sh` 与 `scripts/install-writer.sh`（默认 tag `v1.2.1`）同步更新；`npm test` 与各 Python 测试模块均默认设置 `ICOST_NO_UPDATE_CHECK=1`，`tests/test_update.py` 使用临时缓存路径隔离。
+
+### Verification
+
+- `npm run check`、`npm test` 全绿：324 项 Python 单元测试（含 29 项 `test_update_cache.py`）、28 项 Node 测试、14 项 skill 测试（1 项可选跳过）。
+- 本机只读实测：`./bin/icost doctor --json`、`./bin/icost reconcile --json` 全绿（32/32 平账，0 mismatch）；缓存命中、过期后台刷新、损坏缓存容错与 `ICOST_NO_UPDATE_CHECK=1` 行为经单测与本地命令验证。
+- 公开仓库隐私自检零个人路径、零个人邮箱、零真实账目；`bin/icost-realm-writer` 保持 `.gitignore` 不入库；未向 live `default.realm` 写入。
+- Release `v1.2.1` 复用已校验零路径 ARM64 写引擎 `icost-realm-writer-macos-arm64`（SHA-256 `f9f0069feffd23bccec79775fef0772c35fe33895a7135aa0a68264f42d8d28f`）与 `.sha256` 资产；Homebrew Tap 与 Magpie skill 同步至 `1.2.1`。
+
 ## [1.2.0] - 2026-12-28
 
 ### Added

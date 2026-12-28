@@ -8,6 +8,9 @@ for _entry in (str(_REPO_ROOT / 'src'), str(_Path(__file__).resolve().parent)):
     if _entry not in _sys.path:
         _sys.path.insert(0, _entry)
 
+import os as _os
+_os.environ.setdefault('ICOST_NO_UPDATE_CHECK', '1')
+
 import io
 import json
 import os
@@ -104,6 +107,10 @@ class VersionAndDetectionTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
+        self.cache_env = patch.dict(os.environ, {
+            'ICOST_UPDATE_CACHE_PATH': str(self.root / 'update-check.json')})
+        self.cache_env.start()
+        self.addCleanup(self.cache_env.stop)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -148,6 +155,10 @@ class CheckForUpdateTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
+        self.cache_env = patch.dict(os.environ, {
+            'ICOST_UPDATE_CACHE_PATH': str(self.root / 'update-check.json')})
+        self.cache_env.start()
+        self.addCleanup(self.cache_env.stop)
 
     def tearDown(self):
         self.temp.cleanup()
@@ -314,6 +325,10 @@ class UpdateRunTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
+        self.cache_env = patch.dict(os.environ, {
+            'ICOST_UPDATE_CACHE_PATH': str(self.root / 'update-check.json')})
+        self.cache_env.start()
+        self.addCleanup(self.cache_env.stop)
 
     def tearDown(self):
         self.temp.cleanup()
