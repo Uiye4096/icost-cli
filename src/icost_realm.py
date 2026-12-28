@@ -1085,6 +1085,9 @@ def _restore_metadata(dst: Path, entries):
                 pass
         elif entry['type'] == 'link':
             try:
+                # Symlinks are created with the process umask; restore the source mode where supported (macOS).
+                if hasattr(os, 'lchmod'):
+                    os.lchmod(full, entry['mode'])
                 os.utime(full, ns=(entry['mtime_ns'], entry['mtime_ns']), follow_symlinks=False)
             except OSError:
                 pass

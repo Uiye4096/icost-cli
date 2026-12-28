@@ -1011,6 +1011,24 @@ class V04Tests(unittest.TestCase):
         manifest_data = json.loads(manifest.read_text())
         self.assertTrue(manifest_data.get('equal', True) if isinstance(manifest_data, dict) else True)
 
+    @unittest.skipUnless(hasattr(os, 'lchmod'), 'symlink modes are only settable where lchmod exists')
+    def test_backup_preserves_symlink_modes_regardless_of_umask(self):
+        # Sandbox containers hold 0700 symlinks; a default 022 umask would copy them as 0755.
+        documents = self.realm.parents[2] / 'Documents'
+        for name, target in (('file-link', 'note.txt'), ('dir-link', '.'), ('dangling-link', 'missing')):
+            os.symlink(target, documents / name)
+            os.lchmod(documents / name, 0o700)
+        previous = os.umask(0o022)
+        try:
+            backup_dir, manifest = icost_realm.backup_realm_data(self.realm, self.directory, 'symlink-mode')
+        finally:
+            os.umask(previous)
+        self.assertTrue(json.loads(Path(manifest).read_text())['backupVsManifest']['equal'])
+        copied = Path(backup_dir) / 'Data' / 'Documents'
+        for name in ('file-link', 'dir-link', 'dangling-link'):
+            self.assertEqual(os.lstat(copied / name).st_mode & 0o777, 0o700, name)
+        self.assertEqual((documents / 'note.txt').stat().st_mode, (copied / 'note.txt').stat().st_mode)
+
     def test_no_openers_or_real_realm_paths_are_used_by_dry_run_commands(self):
         for args in (['record', 'edit', 'REC1', '--amount', '13'],
                      ['record', 'delete', 'REC1'],
