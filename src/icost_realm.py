@@ -1084,6 +1084,11 @@ def _restore_metadata(dst: Path, entries):
             except OSError:
                 pass
         elif entry['type'] == 'link':
+            if hasattr(os, 'lchmod'):
+                try:
+                    os.lchmod(full, entry['mode'])
+                except OSError:
+                    pass
             try:
                 os.utime(full, ns=(entry['mtime_ns'], entry['mtime_ns']), follow_symlinks=False)
             except OSError:

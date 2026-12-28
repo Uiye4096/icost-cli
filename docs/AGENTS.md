@@ -4,6 +4,7 @@
 
 - CLI 官方 URL 投递默认使用 `open -g -j`，请求隐藏启动且不切前台；单条记账和 CSV 导入均不需要额外传 `--background`（该参数保留兼容）。后续 Agent 使用 `bin/icost` 的预演/确认流程，不另写普通 `open` 命令绕过隐藏启动、意图校验和去重。查询/预演不启动 App；不要为隐藏窗口强制退出或丢弃用户表单。App 自身仍可能显示提示，不能把默认隐藏承诺为绝不弹窗。
 
+- CLI v1.2.3 修复备份符号链接权限：`backup_realm_data` 在支持 `os.lchmod` 的 macOS 上恢复符号链接自身 `mode`，避免 umask 022 下容器内 `0700` 符号链接复制后变为 `0755`、导致 `backupVsManifest` 不一致而误报 `BACKUP_FAILED`；备份校验逻辑未放宽。详见 `docs/CLI_CONTRACT.md`「确认前检查与备份」。
 - CLI v1.2.2 修正 `ICMutipleBookModel`/`ICRecordTypeModelV2` 活跃状态判定：`status` 0 与 1 均为活跃、2 为软删除；`books list/show`、`records`/`categories`/`budget` 的 `--book` 解析以及 `book rename/archive/unarchive` 读回核对均兼容 0/1，修复 App 自建账本（`status=1`）全部漏读。详见 `docs/CLI_CONTRACT.md`「账本管理」与 `docs/DATA_SEMANTICS.md`。
 - CLI v1.2.1 新增 24 小时本地更新缓存与轻量提醒：普通命令只读 `~/Library/Application Support/icost-cli/update-check.json`（`ICOST_UPDATE_CACHE_PATH` 可覆盖，绝不放入 `backups/`），有新版时 JSON 返回 `meta.updateHint`、文本模式向 stderr 打印一行，不污染 stdout；缓存过期、缺失或损坏时后台异步短超时刷新，不阻塞、不影响退出码，`ICOST_NO_UPDATE_CHECK=1` 可禁用。详见 `docs/CLI_CONTRACT.md`「更新提醒与本地缓存（v1.2.1）」。
 - CLI v1.2.0 新增 `icost backups list`（只读白名单扫描）与 `icost backups prune`（默认 dry-run、`--plan-hash --confirm`、删前只读 `reconcile` 健康门禁、`--force` 仅限显式授权）。每次批量写入并核验 `reconcile` 无差额且 `syncStatus=1` 后，主动提醒用户运行 `icost backups prune`；备份根目录中的私有 git bundle、手动文件、符号链接与无效目录永不列出、永不删除。详见 `docs/CLI_CONTRACT.md`「备份管理（v1.2.0）」。

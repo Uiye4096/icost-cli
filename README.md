@@ -16,7 +16,7 @@
 
 </div>
 
-> 当前版本 **v1.2.2**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前版本 **v1.2.3**，变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 前提条件
 
@@ -75,6 +75,7 @@ flowchart LR
 
 - **只读**：每次查询捕获哈希校验的私有临时副本，绝不把 Realm 指向 live 数据库。
 - **状态口径（v1.2.2）**：`ICMutipleBookModel` 与 `ICRecordTypeModelV2` 的 `status` 0 和 1 均为活跃，2 为软删除；`books`/`categories`/`records`/`budget` 及各写命令统一按此解析，避免漏掉 App 创建的自建账本。
+- **备份符号链接权限（v1.2.3）**：备份 `Data` 时在支持 `os.lchmod` 的 macOS 上恢复符号链接自身权限（iCost 容器内常见 `0700`），避免 umask 022 下新建符号链接变为 `0755` 导致清单校验不一致并误报 `BACKUP_FAILED`；普通文件与目录权限、mtime 照常保留，校验逻辑未放宽。
 - **受控写入**：`--dry-run` 生成变更计划与 `planHash` → `--confirm` 绑定计划 → 全量备份 `Data` 并校验 SHA-256 → 单事务提交 → 全新快照按稳定 ID 读回核对。
 - **官方 URL**：单条记账与 CSV 导入通过 `open -g -j` 隐藏后台拉起 iCost，不抢前台焦点；查询与预演不会启动 App。
 

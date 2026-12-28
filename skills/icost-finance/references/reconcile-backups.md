@@ -2,6 +2,8 @@
 
 本文件说明批量写入后的核验流程、`icost backups list / prune` 的受控清理方式，以及 Agent 必须遵守的备份安全红线。所有命令均可用 `--json` 获取结构化结果；写命令仍遵循默认 `--dry-run`。
 
+> 自 v1.2.3 起，macOS 备份会恢复符号链接自身权限（`os.lchmod`），修复 umask 022 下令 `0700` 符号链接变为 `0755` 而误报 `BACKUP_FAILED` 的问题；若仍遇到该错误，先确认已升级到 v1.2.3+。
+
 ## 1. 批量写入后的核验（必做）
 
 每次批量写入（直接 Realm 写入、`batch`、CSV `records import` 等）完成后：

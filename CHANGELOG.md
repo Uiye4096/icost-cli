@@ -6,6 +6,27 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.2.3] - 2026-12-28
+
+### Fixed
+
+- **备份符号链接权限导致 `--confirm` 写入误报 `BACKUP_FAILED`**：iCost 沙盒容器 `Data` 目录内的符号链接通常为 `0700`，而默认 `umask 022` 下备份复制时新建的符号链接会变为 `0755`。`src/icost_realm.py` 的 `_restore_metadata` 此前对 `link` 条目只恢复 mtime、未恢复源 `mode`，导致 `backup_realm_data` 的 `backupVsManifest` 清单校验发现权限差异（`changed`）并抛出 `BACKUP_FAILED`，使所有带备份的 `--confirm` 直接写入失败。现于 `link` 分支中在平台支持 `os.lchmod`（macOS）时先恢复 `entry['mode']`，再以 `follow_symlinks=False` 恢复 mtime，保持原有静默忽略 `OSError` 的异常处理风格；未放宽任何清单校验字段或比较逻辑（权限、mtime、目标与 SHA-256 仍严格校验）。
+
+### Tests
+
+- 新增 `tests/test_backup_symlink.py`（2 项，已纳入 `npm test`）：在 `umask 022` 下构造含 `0700` 目录、普通文件（`0644`/`0640`/`0600`）、`0700` 悬空符号链接、文件符号链接与目录符号链接的模拟容器 `Data` 目录；断言 `backup_realm_data` 返回成功且 `backupVsManifest.equal=true`、`srcDriftDuringBackup.equal=true`，复制后的全部符号链接仍为 `0700` 且指向不变，普通文件权限与内容不变、mtime 保持一致，源目录未被改动；并模拟 `os.lchmod` 不生效时仍因清单不一致抛出 `BACKUP_FAILED`，锁定校验未被放宽。
+
+### Changed
+
+- 版本与文档：`package.json` / `package-lock.json` 升至 `1.2.3`；`scripts/install.sh`、`scripts/install-writer.sh` 默认 tag 升至 `v1.2.3`；`README.md`、`docs/CLI_CONTRACT.md`、`docs/AGENTS.md`、`skills/icost-finance/SKILL.md` 与 `skills/icost-finance/references/reconcile-backups.md` 补充备份符号链接权限修复说明。
+
+### Verification
+
+- `npm run check`、`npm test` 全绿：331 项 Python 单元测试（含新增 2 项 `test_backup_symlink.py`）、29 项 Node 测试、15 项 skill 测试（1 项可选跳过）。
+- 本机只读实测：`./bin/icost doctor --json` 返回 `status=ok`、`realmReadable=true`、`modelsCount=25`、`realmVersion=20.2.0`；`./bin/icost reconcile --json` 账户余额 32/32 一致（`accountsMismatched=0`）；未向 live `default.realm` 写入。
+- 公开仓库隐私自检零个人路径、零个人邮箱、零真实账目；`bin/icost-realm-writer` 保持 `.gitignore` 不入库。
+- Release `v1.2.3` 复用已校验零路径 ARM64 写引擎 `icost-realm-writer-macos-arm64`（SHA-256 `f9f0069feffd23bccec79775fef0772c35fe33895a7135aa0a68264f42d8d28f`）与 `.sha256` 资产；Homebrew Tap 与 Magpie skill 同步至 `1.2.3`。
+
 ## [1.2.2] - 2026-12-28
 
 ### Fixed
