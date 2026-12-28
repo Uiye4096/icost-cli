@@ -478,7 +478,7 @@ function builtinDefaultBook(realm, hasModel) {
   let styleRow = null;
   if (hasModel('ICMutipleBookDefaultStyleModel')) {
     const styles = Array.from(realm.objects('ICMutipleBookDefaultStyleModel'))
-      .filter(r => r.status === 0 && !r.isArchived);
+      .filter(r => (r.status === 0 || r.status === 1) && !r.isArchived);
     if (styles.length) {
       styles.sort((a, b) => ((b.modifyTp || b.timestamp || 0) - (a.modifyTp || a.timestamp || 0)));
       styleRow = styles[0];
@@ -521,7 +521,10 @@ function query(realm, request) {
   const allAccounts = Array.from(realm.objects('ICAssetModel')).map(accountDetail);
   const allTags = Array.from(realm.objects('ICRecordTagModel')).map(tagRef);
   const allTagGroups = Array.from(realm.objects('ICRecordTagGroupModel')).map(tagGroupRef);
-  const active = row => row.status === 0 && !row.archived;
+  // Active state for books/categories is status 0 or 1; status 2 is soft-deleted.
+  const isActiveStatus = row => row.status === 0 || row.status === 1;
+  const activeBook = row => isActiveStatus(row) && !row.archived;
+  const activeCategory = row => isActiveStatus(row) && !row.archived && !row.deleted;
   switch (request.action) {
     case 'tags': {
       const stats = collectTagStats(realm, allTags);
@@ -574,7 +577,7 @@ function query(realm, request) {
       return {realmReadable: true, realmVersion: JSON.parse(fs.readFileSync(
         path.join(__dirname, '..', 'node_modules/realm/package.json'), 'utf8')).version,
         nodeVersion: process.version, modelsCount: realm.schema.length};
-    case 'books': return {items: allBooks.filter(row => request.includeArchived ? row.status === 0 : active(row))};
+    case 'books': return {items: allBooks.filter(row => request.includeArchived ? isActiveStatus(row) : activeBook(row))};
     case 'budgets': {
       const items = hasModel('ICBudgetModel') ? Array.from(realm.objects('ICBudgetModel'), budgetDetail) : [];
       return {items, books: allBooks, categories: allCategories};
@@ -589,7 +592,7 @@ function query(realm, request) {
           !row.archived && !row.deleted)};
       }
       return {items: allCategories.filter(row =>
-        row.bookId === request.bookId && active(row) && !row.deleted)};
+        row.bookId === request.bookId && activeCategory(row))};
     }
     case 'assetGroups': return {items: Array.from(realm.objects('ICAssetGroupModel'), assetGroupRef)};
     case 'savings': {
@@ -713,7 +716,7 @@ function query(realm, request) {
     }
     case 'context': {
       const selector = request.book || request.bookId;
-      const candidates = allBooks.filter(active);
+      const candidates = allBooks.filter(activeBook);
       const byId = candidates.filter(row => row.id === selector);
       let selected = byId.length ? byId : candidates.filter(row => row.title === selector);
       if (!selected.length && typeof selector === 'string' &&

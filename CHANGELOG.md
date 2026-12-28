@@ -6,6 +6,38 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.2.2] - 2026-12-28
+
+### Fixed
+
+- **自建账本 `status=1` 被全部漏掉（`ICMutipleBookModel`）**：外部真实用户反馈其 5 个自建账本在 Realm 中为 `status=1`，CLI 仅认 `status=0`，导致 `books list` 只能看到默认账本。现统一按 iCost 语义将 `status` **0 与 1 均视为活跃**，`status=2` 为软删除：
+  - `src/realm-reader.cjs`：`books` 动作默认返回 `status` 0/1 且未归档账本，`includeArchived`（`--all`/`books show`）返回 `status` 0/1（含归档）但不含 `status=2`；`context` 的写上下文书选择接受 `status=1`；`ICMutipleBookDefaultStyleModel` 内置默认账本样式同样接受 0/1 未归档行、排除 2。
+  - `src/icost_requests.py`：`resolve_book_ref`、`active_books` 活跃判定改为 `status in (0, 1)`；`icost.py` 的 `books list/show` 与所有 `--book` 解析（`records`/`categories`/`budget`/`reconcile`/`dedupe`/写入上下文）随之恢复读取 `status=1` 账本，`status=2` 仍被排除。
+  - `src/icost_books.py`：`book create` 重名校验、`book rename`/`archive`/`unarchive` 候选池改为 `status in (0, 1)`；写回核对 `expectFields.status` 从硬编码 `0` 改为保留并核对原账本 `status`（0 或 1），修复对 `status=1` 账本改名/归档/取消归档时必然 `READBACK_MISMATCH` 的问题；`book create` 仍写入 `status=0`。
+  - `prototype/finance/live.js` 账本筛选同步由 `status===0` 改为排除 `status=2`。
+- **同类问题：`ICRecordTypeModelV2` 自定义账本分类仅认 `status=0`**：Realm 实测默认书全局分类为 `status=1`、自建账本分类多为 `status=0`，但两者均可能为活跃状态。`src/realm-reader.cjs` 自定义账本分类、`src/icost_requests.py` 的 `categories_for_book`（自定义账本分支）与 `active_categories` 统一改为 `status in (0, 1)` 且未删除/归档，排除 `status=2`；默认账本分支原有 0/1 兼容保持。`categories list --book`、`record add`/`record edit`/`batch edit`/`budget set`、分期分类解析、模板/报销/组合等所有经由这些 helper 的路径一并恢复。
+- **全表 `status` 排查结论（仅修确凿活跃判定，保留经反汇编/协议证实的特殊语义）**：
+  - `ICRecordModel`：各模块已统一 `status in (0, 1)`（写回核对同），无需改动。
+  - `ICAssetModel`：App `addAsset` 反汇编证实新增即 `status=1`，活跃判定保持 `status == 1`、`--all/show` 仍可查看其它原始状态。
+  - `ICAssetGroupModel`：`resolve_asset_group` 已接受 `status in (0, 1)` 并拒绝其它值，无需改动。
+  - `ICAssetSortModel`：保持既有协议语义——账户排序只读取/更新 `modelType=0` 行、不按 `status` 过滤；`modelType=1, status=1` 图表行不触碰；新增回归单测锁定。
+  - `ICRecordTagModel` / `ICRecordTagGroupModel`：列表与解析不按 `status` 过滤，实测同时存在 0/1 两半且均可见；未擅自加过滤，新增测试确认 0/1 行均保留。
+  - `ICBudgetModel`（`status` 1 活跃、2 软删）、`ICSavingRecordModel`（0/1 活跃、2 软删）、`PSRegularAccountingModel`（0/1 活跃、2 软删）、`ICTempleteModel`（0/1 活跃、2 软删）：原实现已使用 `status != 2` 同时接受 0/1，无需改动；补充回归单测。
+- **文档与 skill**：`docs/DATA_SEMANTICS.md`、`docs/CLI_CONTRACT.md`、`docs/AGENTS.md`、`README.md`、`skills/icost-finance/SKILL.md` 补充账本/分类 `status` 0/1 活跃、2 软删的口径及故障排查提示。
+
+### Tests
+
+- 新增 `tests/test_books_status.py`（5 项）：覆盖 `status=1` 自建账本的 `books list`、`books show`、`records list --book`、`categories list --book`、`budget list/show --book` 全通；`status=2` 账本在 list/show 中排除；`active_books`/`resolve_book_ref`/`categories_for_book`/`active_categories` 接受 0/1 并排除 2；`book rename/archive/unarchive` 计划与读回核对保留 `status=1`、`book create` 重名检测识别 `status=1` 账本；资产分组、预算、模板、定期计划、储蓄模型的 0/1 活跃与 2 排除回归。
+- 扩展 `tests/test_realm-reader.cjs`（29 项）：合成 Realm 增加 `status=1` 活跃账本、`status=1` 归档账本、`status=2` 软删账本、自定义账本 `status=1`/`status=2` 分类、`ICMutipleBookDefaultStyleModel` `status=1`/`2` 行、标签与分组 0/1 行、资产分组 0/1 行、`ICAssetSortModel` `modelType=0/status=1` 与 `modelType=1/status=1` 行，并断言 `books`/`context`/`categories`/`tags`/`assetGroups`/`sortRows` 行为。
+- 更新 `tests/test_icost.py` 分类状态反例（`status=1` 已属活跃，改为 `status=2`）、`tests/test_v09.py` mock reader 与克隆集成测试中的 `status==0` 假设；`skills/icost-finance/tests/test_finance_helper.py` 新增 15 项中的 `status=1` 账本/分类测试。
+
+### Verification
+
+- `npm run check`、`npm test` 全绿：329 项 Python 单元测试（含新增 5 项 `test_books_status.py`）、29 项 Node 测试、15 项 skill 测试（1 项可选跳过）。
+- 本机只读实测：`./bin/icost doctor --json` 返回 `status=ok`、`modelsCount=25`、`realmVersion=20.2.0`；`./bin/icost reconcile --json` 账户余额 32/32 一致（0 mismatch）；`books list`、`categories list --book default`（137 项含 `status=0/1`）与 `budget list --book default`（7 项）正常。
+- 公开仓库隐私自检零个人路径、零个人邮箱、零真实账目；`bin/icost-realm-writer` 保持 `.gitignore` 不入库；未向 live `default.realm` 写入。
+- Release `v1.2.2` 复用已校验零路径 ARM64 写引擎 `icost-realm-writer-macos-arm64`（SHA-256 `f9f0069feffd23bccec79775fef0772c35fe33895a7135aa0a68264f42d8d28f`）与 `.sha256` 资产；Homebrew Tap 与 Magpie skill 同步至 `1.2.2`。
+
 ## [1.2.1] - 2026-12-28
 
 ### Added

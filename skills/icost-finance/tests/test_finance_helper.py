@@ -160,5 +160,19 @@ class Helpers(unittest.TestCase):
         self.assertEqual(res['samples90'],3)
         self.assertEqual(res['candidates'][0]['id'],'1')
 
+    def test_status_one_book_and_category_are_active(self):
+        data=fixture([transaction()])
+        data['books'][0]['status']=1
+        data['categories'][0]['status']=1
+        result=h.suggest(data,'日常','CNY',category='c')
+        self.assertEqual((result['bookId'],result['samples90']),('b',1))
+        opts=SimpleNamespace(type='expense',book='日常',amount='5.00',currency='CNY',date='2026-11-01',
+                             time='12:30',note='status one',category='餐饮',account='1',from_account=None,
+                             to_account=None,request_id='status_one_req',no_count=False,no_budget=False,
+                             tag=None,tags=None)
+        intent,url=h.prepare(opts,data)
+        self.assertEqual((intent['bookId'],intent['categoryId']),('b','c'))
+        self.assertIn('book=',url)
+
 
 if __name__=='__main__':unittest.main()

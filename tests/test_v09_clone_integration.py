@@ -86,7 +86,7 @@ class V09CloneIntegration(unittest.TestCase):
         try:
             books = icost_reader.capture({'action': 'books'}, source=source)['data']['items']
             matches = [b for b in books if b.get('title') == 'Agent CLI 测试'
-                       and b.get('status') == 0 and not b.get('archived')]
+                       and b.get('status') in (0, 1) and not b.get('archived')]
             if len(matches) == 1:
                 cls.test_book = matches[0]['id']
         except Exception:
@@ -556,7 +556,7 @@ Realm.shutdown();
         self.assertEqual(len(move_recs), 60)
         target_cat = next(c for c in state['class_ICRecordTypeModelV2']
                           if c.get('bookId') == bk_id and c.get('type') == 0
-                          and c.get('status') == 0 and not c.get('isDeleted')
+                          and c.get('status') in (0, 1) and not c.get('isDeleted')
                           and c.get('title') == '交通')
         move_ids = [r['pKey'] for r in move_recs]
         move_file = self.root / 'v105_move_ids.txt'

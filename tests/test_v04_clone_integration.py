@@ -106,7 +106,7 @@ class V04CloneIntegration(unittest.TestCase):
         books = self.read({'action': 'books'})['data']['items']
         ordered = sorted(books, key=lambda b: (b.get('title') != '日常', b.get('title') or ''))
         for book in ordered:
-            if book.get('status') != 0 or book.get('archived'):
+            if book.get('status') not in (0, 1) or book.get('archived'):
                 continue
             listing = self.read({'action': 'records', 'bookId': book['id'], 'limit': 100, 'offset': 0,
                                  'fromEpochMs': None, 'toEpochMs': None})['data']['items']

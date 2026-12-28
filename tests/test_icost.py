@@ -336,7 +336,7 @@ class ValidationTests(unittest.TestCase):
         with self.assertRaises(icost.IcostError): icost.prepare(options(book=icost.TEST_ID), self.reader.context('x'))
 
     def test_category_must_be_unique_active_expense_in_test_book(self):
-        for change in [dict(deleted=True), dict(archived=True), dict(status=1), dict(type=1), dict(bookId='other')]:
+        for change in [dict(deleted=True), dict(archived=True), dict(status=2), dict(type=1), dict(bookId='other')]:
             reader = FixtureReader()
             reader.categories[0].update(change)
             with self.subTest(change=change), self.assertRaises(icost.IcostError):

@@ -12,7 +12,7 @@
 
 ## 列表与时间口径
 
-默认账本 `status=0 && !archived`；分类还需 `!deleted`。记录默认接受 `status=0/1`，排除 `status=2` 软删除及尚未验证的其它状态。后续 Realm 副本研究与 App 验收证明 status=1 记录正常显示并参与余额，原先仅接受 0 的筛选有误，已同时修正列表、标记检索和保存核对。状态过滤不等于已结算、已同步或已计入报表。
+账本与分类的活跃状态为 `status` 0 或 1（`status != 2`），`status=2` 为软删除；默认账本/分类还要求 `!archived`，分类要求 `!deleted`。v1.2.2 修复 `ICMutipleBookModel` 仅认 `status=0` 导致的 App 自建账本（`status=1`）漏读，并同步修正 `categories` 自定义账本仅认 `status=0` 的同类问题；`books list/show`、所有 `--book` 解析、`records`/`categories`/`budget` 查询及 `book rename/archive/unarchive` 读回均接受 0 与 1、排除 2。记录默认接受 `status=0/1`，排除 `status=2` 软删除及尚未验证的其它状态。状态过滤不等于已结算、已同步或已计入报表。
 
 记录时间以 `Asia/Shanghai` 本地日期过滤：`--from` 包含当日零点，`--to` 不含当日零点。缺失边界表示该方向不限时间。开始必须早于结束，严格使用 YYYY-MM-DD 格式。时区转换使用系统 IANA 时区数据，不用固定偏移假装支持所有历史日期。
 

@@ -101,15 +101,37 @@ before(() => {
     for (const row of [
       {pKey: 'book-1', title: 'active', currency: 'CNY', status: 0, isArchived: false},
       {pKey: 'book-2', title: 'archived', currency: 'USD', status: 0, isArchived: true},
-      {pKey: 'book-3', title: 'deleted', currency: null, status: 1, isArchived: false},
+      {pKey: 'book-3', title: 'deleted', currency: null, status: 2, isArchived: false},
+      {pKey: 'book-4', title: 'status-one', currency: 'CNY', status: 1, isArchived: false},
+      {pKey: 'book-5', title: 'status-one-archived', currency: 'CNY', status: 1, isArchived: true},
     ]) realm.create('ICMutipleBookModel', row);
     for (const change of [{pKey: 'cat-1'}, {pKey: 'cat-2', isDeleted: true},
-      {pKey: 'cat-3', isArchived: true}, {pKey: 'cat-4', status: 1}, {pKey: 'cat-5', bookId: 'other'}]) {
+      {pKey: 'cat-3', isArchived: true}, {pKey: 'cat-4', status: 1},
+      {pKey: 'cat-5', bookId: 'other'}, {pKey: 'cat-6', status: 2},
+      {pKey: 'cat-b4', bookId: 'book-4', status: 1}]) {
       realm.create('ICRecordTypeModelV2', {title: 'fixture', bookId: 'book-1', type: 0, level: 1,
         status: 0, isDeleted: false, isArchived: false, releatedTypePkey: null, imageName: 'icon-fixture',
         index: 0, iconColorHex: null, iconStyle: 0, isDefault: 0, customIconUrl: null,
         timestamp: 0, modifyTp: 0, syncStatus: 1, ...change});
     }
+    for (const row of [
+      {pKey: 'tag-active-0', title: 'tag-zero', groupId: null, index: 0, colorhex: null, isArchived: false, status: 0, syncStatus: 1, modifyTp: 0, timestamp: 0},
+      {pKey: 'tag-active-1', title: 'tag-one', groupId: null, index: 1, colorhex: null, isArchived: false, status: 1, syncStatus: 1, modifyTp: 0, timestamp: 0},
+      {pKey: 'tag-archived-1', title: 'tag-archived', groupId: null, index: 2, colorhex: null, isArchived: true, status: 1, syncStatus: 1, modifyTp: 0, timestamp: 0},
+    ]) realm.create('ICRecordTagModel', row);
+    for (const row of [
+      {pKey: 'tag-group-0', title: 'group-zero', index: 0, isArchived: false, status: 0, syncStatus: 1, modifyTp: 0, timestamp: 0},
+      {pKey: 'tag-group-1', title: 'group-one', index: 1, isArchived: false, status: 1, syncStatus: 1, modifyTp: 0, timestamp: 0},
+    ]) realm.create('ICRecordTagGroupModel', row);
+    for (const row of [
+      {pKey: 'asset-group-0', title: 'AssetGroupZero', bookId: null, isCommon: true, status: 0, syncStatus: 1, modifyTp: 0, timestamp: 0},
+      {pKey: 'asset-group-1', title: 'AssetGroupOne', bookId: null, isCommon: true, status: 1, syncStatus: 1, modifyTp: 0, timestamp: 0},
+    ]) realm.create('ICAssetGroupModel', row);
+    for (const row of [
+      {pKey: 'sort-0', modelType: 0, status: 0, accountIDs: null, bookAccountIDsJson: '{}', syncStatus: 1, modifyTp: 0, timestamp: 0},
+      {pKey: 'sort-1', modelType: 0, status: 1, accountIDs: null, bookAccountIDsJson: '{}', syncStatus: 1, modifyTp: 0, timestamp: 0},
+      {pKey: 'sort-2', modelType: 1, status: 1, accountIDs: null, bookAccountIDsJson: null, syncStatus: 1, modifyTp: 0, timestamp: 0},
+    ]) realm.create('ICAssetSortModel', row);
     for (const row of [record('r0', {timestamp: 0}),
       record('r1', {remark: 'icost-cli:request-1\nnote +#'}),
       record('r2', {timestamp: start + 86400000, type: 1, currency: 'USD', price: '7.50', accountID: 'account-x',
@@ -160,13 +182,18 @@ test('rejects invalid actions, unbounded queries and nonnumeric dates', () => {
     assert.throws(() => validateRequest({action: 'records', bookId: 'book-1', limit: 20, offset: 0, ...change}));
   }
 });
-test('only active books and undeleted, unarchived categories are projected', () => {
+test('only active books (status 0 or 1) and undeleted, unarchived categories are projected', () => {
   const books = read({action: 'books'}).data.items;
-  assert.deepEqual(books.map(row => row.id), ['default', 'book-1']);
+  assert.deepEqual(books.map(row => row.id), ['default', 'book-1', 'book-4']);
+  assert.deepEqual(books.map(row => row.status), [0, 0, 1]);
   assert.equal(books[0].isBuiltinDefault, true);
   assert.equal(books[0].name, 'default');
   assert.equal(books[1].isBuiltinDefault, false);
-  assert.deepEqual(read({action: 'categories', bookId: 'book-1'}).data.items.map(row => row.id), ['cat-1']);
+  const allBooks = read({action: 'books', includeArchived: true}).data.items;
+  assert.deepEqual(allBooks.map(row => row.id), ['default', 'book-1', 'book-2', 'book-4', 'book-5']);
+  assert.ok(!allBooks.some(row => row.status === 2));
+  assert.deepEqual(read({action: 'categories', bookId: 'book-1'}).data.items.map(row => row.id), ['cat-1', 'cat-4']);
+  assert.deepEqual(read({action: 'categories', bookId: 'book-4'}).data.items.map(row => row.id), ['cat-b4']);
 });
 test('accounts expose raw price and all names remain visible to write preflight', () => {
   const accounts = read({action: 'accounts'}).data.items;
@@ -176,10 +203,14 @@ test('accounts expose raw price and all names remain visible to write preflight'
   assert.equal(accounts[0].preferBookKey, null);
   const catalog = read({action: 'catalog'}).data;
   assert.equal(catalog.accounts.length, 4);
-  assert.equal(catalog.categories.length, 5);
+  assert.equal(catalog.categories.length, 7);
   const context = read({action: 'context', book: 'active', marker: 'icost-cli:request-1'}).data;
   assert.equal(context.accounts.length, 4);
-  assert.equal(context.categories.length, 4);
+  assert.equal(context.categories.length, 5);
+  const statusOne = read({action: 'context', book: 'status-one', marker: 'icost-cli:request-1'}).data;
+  assert.deepEqual(statusOne.categories.map(c => c.id), ['cat-b4']);
+  const deleted = read({action: 'context', book: 'deleted', marker: 'icost-cli:request-1'}).data;
+  assert.deepEqual(deleted.categories, []);
 });
 test('account inactive inclusion and original-currency filters do not reuse record status', () => {
   assert.equal(read({action: 'accounts', includeInactive: true}).data.items.length, 4);
@@ -226,8 +257,8 @@ test('marker lookup finds changed notes but never matches a longer request ID', 
   const data = read({action: 'context', bookId: 'book-1', marker: 'icost-cli:request-1'}).data;
   assert.equal(data.matchCount, 1);
   assert.equal(data.records[0].id, 'r1');
-  assert.equal(data.books.length, 4); // Includes built-in default + inactive names for conservative write collision checks.
-  assert.equal(data.categories.length, 4);
+  assert.equal(data.books.length, 6); // Includes built-in default + inactive names for conservative write collision checks.
+  assert.equal(data.categories.length, 5);
 });
 test('status one records are listed and found by marker; deleted and unknown statuses are excluded', () => {
   const rows = read({action: 'records', bookId: 'book-1', limit: 20, offset: 0}).data.items;
@@ -343,8 +374,8 @@ test('finance exports one bounded all-book snapshot including orphan book refere
   const result=read({action:'finance',fromEpochMs:start-1000,toEpochMs:start+86400000}).data;
   assert.deepEqual(result.records.map(r=>r.id),['r1','r4','r5','r6']);
   assert.equal(result.total,4);
-  assert.equal(result.books.length,4);
-  assert.equal(result.categories.length,5);
+  assert.equal(result.books.length,6);
+  assert.equal(result.categories.length,7);
   assert.equal(result.accounts.length,4);
 });
 
@@ -396,6 +427,7 @@ test('writeContext returns one consistent snapshot for record and account policy
   assert.equal(r.account.id, 'account-1');
   assert.equal(r.touchRecord.id, 'r9');
   assert.deepEqual(r.anchors.map(x => x.id), ['r11', 'r10']);
+  assert.deepEqual(r.sortRows.map(x => x.id), ['sort-0', 'sort-1']);
   assert.equal(r.currencyRates.rates.usd, 0.25);
   assert.equal(r.accounts.length, 4);
   assert.equal(r.accounts[0].modifyTp, 1793635200000);
@@ -429,7 +461,7 @@ test('fullAudit and writeContext claimId return full active history and claim gr
 
 test('books includeArchived, budgets, and v0.9 writeContext selectors work safely', () => {
   const allBooks = read({action: 'books', includeArchived: true}).data.items;
-  assert.deepEqual(allBooks.map(b => b.id), ['default', 'book-1', 'book-2']);
+  assert.deepEqual(allBooks.map(b => b.id), ['default', 'book-1', 'book-2', 'book-4', 'book-5']);
   const budgets = read({action: 'budgets'}).data;
   assert.deepEqual(budgets.items, []);
   const wc = read({action: 'writeContext', batchId: 'request-1', bookId: 'book-2', refundKey: 'missing', feeKey: 'missing', includeRecordPkeys: true}).data;
@@ -464,6 +496,26 @@ test('v1.0 regularPlans, templates, images, systemTables and writeContext select
   assert.throws(() => validateRequest({action: 'writeContext', includeTemplates: 'yes'}));
 });
 
+
+test('tags and asset groups keep both active status values and protect sort-row protocol semantics', () => {
+  const tags = read({action: 'tags'}).data;
+  assert.deepEqual(tags.tags.map(t => [t.id, t.status]).sort(), [
+    ['tag-active-0', 0], ['tag-active-1', 1], ['tag-archived-1', 1],
+  ]);
+  assert.deepEqual(tags.groups.map(g => [g.id, g.status]).sort(), [
+    ['tag-group-0', 0], ['tag-group-1', 1],
+  ]);
+  assert.equal(tags.summary.activeTags, 2);
+  const groups = read({action: 'assetGroups'}).data.items;
+  assert.deepEqual(groups.map(g => [g.id, g.status]).sort(), [
+    ['asset-group-0', 0], ['asset-group-1', 1],
+  ]);
+  const wc = read({action: 'writeContext'}).data;
+  assert.deepEqual(wc.sortRows.map(row => [row.id, row.modelType, row.status]), [
+    ['sort-0', 0, 0], ['sort-1', 0, 1],
+  ]);
+});
+
 test('builtin default book projects ICMutipleBookDefaultStyleModel, null/empty categories & records, and allBooks queries', () => {
   const other = fs.mkdtempSync(path.join(os.tmpdir(), 'icost-cli-'));
   fs.chmodSync(other, 0o700);
@@ -491,6 +543,16 @@ test('builtin default book projects ICMutipleBookDefaultStyleModel, null/empty c
         customIconUrl: null, iconStyle: 0, isArchived: false, currency: 'CNY',
         status: 0, syncStatus: 1, modifyTp: 200, timestamp: 100,
       });
+      realm.create('ICMutipleBookDefaultStyleModel', {
+        pKey: 'style-2', title: '状态一主账本', iconName: 'food_1', iconColorHex: '#50ABF3',
+        customIconUrl: null, iconStyle: 0, isArchived: false, currency: 'CNY',
+        status: 1, syncStatus: 1, modifyTp: 300, timestamp: 200,
+      });
+      realm.create('ICMutipleBookDefaultStyleModel', {
+        pKey: 'style-deleted', title: '已删主账本', iconName: 'food_1', iconColorHex: '#50ABF3',
+        customIconUrl: null, iconStyle: 0, isArchived: false, currency: 'CNY',
+        status: 2, syncStatus: 1, modifyTp: 400, timestamp: 300,
+      });
       for (const cat of [
         {pKey: '0food', title: '餐饮', bookId: '', status: 1},
         {pKey: 'def-null', title: '咖啡', bookId: null, status: 0},
@@ -514,10 +576,10 @@ test('builtin default book projects ICMutipleBookDefaultStyleModel, null/empty c
 
     const books = read({action: 'books'}, target).data.items;
     assert.deepEqual(books.map(b => b.id), ['default', 'book-1']);
-    assert.equal(books[0].title, '主账本');
+    assert.equal(books[0].title, '状态一主账本');
     assert.equal(books[0].name, 'default');
     assert.equal(books[0].isBuiltinDefault, true);
-    assert.equal(books[0].styleId, 'style-1');
+    assert.equal(books[0].styleId, 'style-2');
 
     const cats = read({action: 'categories', bookId: 'default'}, target).data.items;
     assert.deepEqual(cats.map(c => c.id).sort(), ['0food', 'def-null']);
@@ -532,8 +594,10 @@ test('builtin default book projects ICMutipleBookDefaultStyleModel, null/empty c
 
     const ctxDefault = read({action: 'context', book: '默认账本', marker: 'icost-cli:x'}, target).data;
     assert.deepEqual(ctxDefault.categories.map(c => c.id).sort(), ['0food', 'def-arch', 'def-del', 'def-null']);
-    const ctxTitle = read({action: 'context', book: '主账本', marker: 'icost-cli:x'}, target).data;
+    const ctxTitle = read({action: 'context', book: '状态一主账本', marker: 'icost-cli:x'}, target).data;
     assert.equal(ctxTitle.categories.length, 4);
+    const ctxDeletedStyleTitle = read({action: 'context', book: '主账本', marker: 'icost-cli:x'}, target).data;
+    assert.equal(ctxDeletedStyleTitle.categories.length, 0);
 
     assert.throws(() => validateRequest({action: 'records', allBooks: true, bookId: 'default', limit: 20, offset: 0}));
     assert.throws(() => validateRequest({action: 'records', allBooks: 'yes', limit: 20, offset: 0}));

@@ -175,7 +175,7 @@ class V09Fixture:
                     'meta': {'sourceSha256AtCapture': self.sha}}
         if action == 'books':
             inc = bool(request.get('includeArchived'))
-            items = [copy.deepcopy(b) for b in self.books if (b.get('status') == 0 if inc else (b.get('status') == 0 and not b.get('archived')))]
+            items = [copy.deepcopy(b) for b in self.books if (b.get('status') in (0, 1) if inc else (b.get('status') in (0, 1) and not b.get('archived')))]
             return {'schemaVersion': 25101000101, 'data': {'items': items}, 'meta': {'sourceSha256AtCapture': self.sha}}
         if action == 'budgets':
             return {'schemaVersion': 25101000101,

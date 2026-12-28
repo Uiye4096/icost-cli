@@ -18,7 +18,7 @@ const currencyLabel = c => c === '__unknown__' ? '未知币种' : c;
 const rows = D.records.map(r => ({...r, bookKey:bookKey(r.bookId), currencyKey:currencyKey(r.currency),
   category:catName(r), account:r.type===3 ? `${accName(r.fromAccountId)} → ${accName(r.toAccountId)}` : accName(r.accountId),
   note:r.remark || '', day:Number(r.date.slice(8)), month:r.date.slice(0,7)}));
-const bookIds = [...new Set([...D.books.filter(b=>b.status===0&&!b.archived).map(b=>bookKey(b.id)), ...rows.map(r=>r.bookKey)])];
+const bookIds = [...new Set([...D.books.filter(b=>b.status!==2&&!b.archived).map(b=>bookKey(b.id)), ...rows.map(r=>r.bookKey)])];
 const currencies = [...new Set([...rows.map(r=>r.currencyKey), ...D.accounts.map(a=>currencyKey(a.currency))])].sort();
 if (!currencies.length) currencies.push('__unknown__');
 const state = {book:bookIds.find(id=>bookName(id)==='日常') ?? bookIds[0] ?? '', month:D.months.at(-1), currency:currencies.includes('CNY')?'CNY':currencies[0], view:'overview', period:'day', compare:false, category:null, search:'', limit:20, onlyExcluded:false};

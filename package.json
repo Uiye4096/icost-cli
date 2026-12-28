@@ -1,6 +1,6 @@
 {
   "name": "icost-cli-local-helper",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "bin": {
@@ -11,6 +11,6 @@
   },
   "scripts": {
     "check": "node --check src/realm-reader.cjs && node --check tests/test_realm-reader.cjs && node --check prototype/finance/live.js && python3 -m py_compile src/*.py tests/*.py skills/icost-finance/scripts/finance_helper.py skills/icost-finance/tests/test_finance_helper.py",
-    "test": "ICOST_NO_UPDATE_CHECK=1 PYTHONPATH=src:tests python3 -m unittest test_icost test_update test_update_cache test_backups test_accept_readonly test_v02 test_v03 test_v04 test_v05 test_v06 test_v07 test_v08 test_v09 test_v10 test_v11 test_export_finance test_finance_server && node --test tests/test_realm-reader.cjs && python3 -m unittest discover -s skills/icost-finance/tests"
+    "test": "ICOST_NO_UPDATE_CHECK=1 PYTHONPATH=src:tests python3 -m unittest test_icost test_update test_update_cache test_backups test_accept_readonly test_v02 test_v03 test_v04 test_v05 test_v06 test_v07 test_v08 test_v09 test_v10 test_v11 test_books_status test_export_finance test_finance_server && node --test tests/test_realm-reader.cjs && python3 -m unittest discover -s skills/icost-finance/tests"
   }
 }

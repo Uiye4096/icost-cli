@@ -1,7 +1,7 @@
 """Account book (ICMutipleBookModel) read-only views and guarded writes (v0.9).
 
 Verified against iCost 4.7.0 (schema 25101000101, Realm format 23) and live ICMutipleBookModel rows:
-  * `status`: 0 = active, 2 = soft-deleted
+  * `status`: 0 and 1 = active (App-created books can be status=1), 2 = soft-deleted
   * `type`: 0 = standard ledger book, 8 = investment book
   * `isArchived`: false (active) / true (archived)
   * `isDefault`: bool (false on multi-books; protected against archive)
@@ -113,7 +113,7 @@ def load_context(kind, options, reader, realm_path):
 
 def plan_create(options, ctx):
     title = _validate_book_title(options.name)
-    all_books = [b for b in ctx.get('books', []) if b.get('status') == 0]
+    all_books = [b for b in ctx.get('books', []) if b.get('status') in (0, 1)]
     if title.casefold() == 'default' or title == '默认账本' or any((b.get('title') or '').strip() == title for b in all_books):
         raise IcostError('BOOK_NAME_DUPLICATE', f'A book named {title!r} already exists')
 
@@ -196,7 +196,7 @@ def plan_create(options, ctx):
 
 
 def plan_rename(options, ctx):
-    candidates = [b for b in ctx.get('books', []) if b.get('status') == 0]
+    candidates = [b for b in ctx.get('books', []) if b.get('status') in (0, 1)]
     book = resolve_book_ref(candidates, options.book, active_only=False, allow_synthetic=False)
     if is_default_book(book):
         raise IcostError('BOOK_PROTECTED', 'Built-in default book cannot be renamed through ICMutipleBookModel')
@@ -231,13 +231,13 @@ def plan_rename(options, ctx):
         'writer': {'op': 'tx', 'ops': ops},
         'readbackRequest': {'bookId': book['id']},
         'expectBookId': book['id'],
-        'expectFields': {'title': new_title, 'status': 0, 'archived': bool(book.get('archived')), 'syncStatus': 0},
+        'expectFields': {'title': new_title, 'status': book.get('status'), 'archived': bool(book.get('archived')), 'syncStatus': 0},
     }
 
 
 def plan_archive(options, ctx, *, archive: bool):
-    all_status0 = [b for b in ctx.get('books', []) if b.get('status') == 0]
-    book = resolve_book_ref(all_status0, options.book, active_only=False, allow_synthetic=False)
+    all_active = [b for b in ctx.get('books', []) if b.get('status') in (0, 1)]
+    book = resolve_book_ref(all_active, options.book, active_only=False, allow_synthetic=False)
     currently_archived = bool(book.get('archived'))
     if archive and currently_archived:
         raise IcostError('BOOK_ALREADY_ARCHIVED', f'Book {book.get("title")!r} is already archived')
@@ -246,7 +246,7 @@ def plan_archive(options, ctx, *, archive: bool):
     if archive:
         if book.get('isDefault') or is_default_book(book):
             raise IcostError('CANNOT_ARCHIVE_DEFAULT_BOOK', 'Default book cannot be archived')
-        unarchived = [b for b in all_status0 if not b.get('archived') and not is_default_book(b)]
+        unarchived = [b for b in all_active if not b.get('archived') and not is_default_book(b)]
         if len(unarchived) <= 1:
             raise IcostError('CANNOT_ARCHIVE_LAST_BOOK', 'Cannot archive the only remaining active book')
 
@@ -276,7 +276,7 @@ def plan_archive(options, ctx, *, archive: bool):
         'writer': {'op': 'tx', 'ops': ops},
         'readbackRequest': {'bookId': book['id']},
         'expectBookId': book['id'],
-        'expectFields': {'title': book.get('title'), 'status': 0, 'archived': archive, 'syncStatus': 0},
+        'expectFields': {'title': book.get('title'), 'status': book.get('status'), 'archived': archive, 'syncStatus': 0},
     }
 
 

@@ -630,7 +630,7 @@ def _resolve_installment_category(
     book_id: str | None,
     preserve_id: str | None = None,
 ) -> dict:
-    """Resolve an expense category (type=0), supporting both book active (status=0) and built-in global (status=0/1, bookId=''|None)."""
+    """Resolve an expense category (type=0), supporting book-local and built-in global rows with active status 0/1 (bookId=''|None)."""
     allowed_books = {book_id, '', None} if book_id else {'', None}
     if selector is None:
         if not preserve_id:

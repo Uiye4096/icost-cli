@@ -142,7 +142,7 @@ def resolve_book_ref(books, selector, *, active_only=True, allow_synthetic=True,
                      not_active_code=None):
     if not isinstance(selector, str) or not selector or len(selector) > 512:
         raise IcostError('INVALID_ARGUMENTS', 'Book must be a non-empty name or stable ID')
-    pool = [b for b in books if b.get('status') == 0 and not b.get('archived')] if active_only else list(books)
+    pool = [b for b in books if b.get('status') in (0, 1) and not b.get('archived')] if active_only else list(books)
     matches = [b for b in pool if b.get('id') == selector]
     if not matches:
         matches = [b for b in pool if b.get('title') == selector]
@@ -184,19 +184,19 @@ def resolve(items, selector):
 
 
 def active_books(items):
-    return [item for item in items if item.get('status') == 0 and not item.get('archived')]
+    # ICMutipleBookModel: status 0 and 1 are active; status 2 is soft-deleted.
+    return [item for item in items if item.get('status') in (0, 1) and not item.get('archived')]
 
 
 def active_categories(items, *, include_global=False):
-    if include_global:
-        return [item for item in items if not item.get('archived') and not item.get('deleted') and
-                (item.get('status') == 0 or (item.get('bookId') in (None, '') and item.get('status') == 1))]
-    return [item for item in items if item.get('status') == 0 and not item.get('archived') and not item.get('deleted')]
+    # ICRecordTypeModelV2: status 0/1 rows can both be active (built-in global rows
+    # use status 1, book-local rows use 0 or 1); status 2 is never active.
+    return [item for item in items if item.get('status') in (0, 1) and
+            not item.get('archived') and not item.get('deleted')]
 
 
 def categories_for_book(categories, book_id, *, record_type=None, active_only=True):
     out = []
-    default_scope = is_default_book_id(book_id)
     for item in categories:
         if not same_book_id(item.get('bookId'), book_id):
             continue
@@ -205,10 +205,7 @@ def categories_for_book(categories, book_id, *, record_type=None, active_only=Tr
         if active_only:
             if item.get('archived') or item.get('deleted'):
                 continue
-            if default_scope:
-                if item.get('status') not in (0, 1):
-                    continue
-            elif item.get('status') != 0:
+            if item.get('status') not in (0, 1):
                 continue
         out.append(item)
     return out
@@ -259,7 +256,7 @@ def unique_name(selected, all_items, label):
 
 def select_account(context, selector, currency, book_id):
     rows = context.get('accounts', [])
-    # Asset creation uses status=1; records accept 0/1 while books use 0.
+    # Asset creation uses status=1; records, books and categories accept active status 0/1.
     account = resolve([row for row in rows if row.get('status') == 1 and
                        not row.get('archived') and not row.get('hidden') and not row.get('noUsedToRecord')], selector)
     unique_name(account, rows, 'account')
