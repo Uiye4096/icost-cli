@@ -194,36 +194,50 @@ def recompute_account_balances(data: dict, *, account_selector: str | None = Non
         target = resolve(candidates, account_selector)
         candidates = [target]
 
+    # Single-pass O(R) bucketing of anchors and non-anchor records per involved account.
+    anchors_by_account: dict[str, list[dict]] = {}
+    records_by_account: dict[str, list[dict]] = {}
+    candidate_ids = {a['id'] for a in candidates}
+    for r in records:
+        if r.get('type') == 2:
+            aid = r.get('accountId')
+            if aid in candidate_ids:
+                anchors_by_account.setdefault(aid, []).append(r)
+        else:
+            acc = r.get('accountId')
+            frm = r.get('fromAccountId')
+            to = r.get('toAccountId')
+            if acc in candidate_ids:
+                records_by_account.setdefault(acc, []).append(r)
+            if frm in candidate_ids and frm != acc:
+                records_by_account.setdefault(frm, []).append(r)
+            if to in candidate_ids and to != acc and to != frm:
+                records_by_account.setdefault(to, []).append(r)
+
     items = []
     mismatches = []
     anomalies = []
     for acct in candidates:
         aid = acct['id']
         acur = acct.get('currency') or 'CNY'
-        anchors = [r for r in records if r.get('type') == 2 and r.get('accountId') == aid]
-        anchors.sort(key=lambda r: (r.get('timestamp') or 0, r.get('id') or ''))
-        last_anchor = anchors[-1] if anchors else None
-        if last_anchor is not None:
+        anchors = anchors_by_account.get(aid) or []
+        if anchors:
+            last_anchor = max(anchors, key=lambda r: (r.get('timestamp') or 0, r.get('id') or ''))
             anchor_val = _decimal_or_none(last_anchor.get('amount'))
             bal = anchor_val if anchor_val is not None else Decimal(0)
             anchor_ts = last_anchor.get('timestamp')
             anchor_id = last_anchor.get('id')
             after = [
-                r for r in records
-                if r.get('type') != 2
-                and ((r.get('timestamp') or 0) > anchor_ts
-                     or ((r.get('timestamp') or 0) == anchor_ts and r.get('id') != anchor_id))
-                and aid in (r.get('accountId'), r.get('fromAccountId'), r.get('toAccountId'))
+                r for r in records_by_account.get(aid, ())
+                if (r.get('timestamp') or 0) > anchor_ts
+                or ((r.get('timestamp') or 0) == anchor_ts and r.get('id') != anchor_id)
             ]
         else:
+            last_anchor = None
             bal = Decimal(0)
             anchor_ts = None
             anchor_id = None
-            after = [
-                r for r in records
-                if r.get('type') != 2
-                and aid in (r.get('accountId'), r.get('fromAccountId'), r.get('toAccountId'))
-            ]
+            after = list(records_by_account.get(aid, ()))
 
         fallback_records = []
         missing_rate_records = []

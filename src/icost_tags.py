@@ -1106,7 +1106,9 @@ def format_tags_list(data, *, include_archived=False, group_filter=None):
 # --------------------------------------------------------------------- dispatch
 
 def load_context(kind, options, reader, realm_path):
-    from icost_realm import capture
+    from icost_realm import capture, _raw_capture
+    if kind == 'tag-delete' and reader is _raw_capture and isinstance(getattr(options, 'tag', None), str) and options.tag and len(options.tag) <= 512:
+        return capture({'action': 'writeContext', 'tagSelector': options.tag}, reader, realm_path)
     first = capture({'action': 'writeContext'}, reader, realm_path)
     if kind == 'tag-delete':
         tag = resolve_tag(first['data'].get('tags', []), options.tag)

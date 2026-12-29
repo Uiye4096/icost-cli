@@ -1009,7 +1009,17 @@ class V04Tests(unittest.TestCase):
         self.assertTrue((backup_dir / 'Data' / 'Documents' / 'note.txt').is_file())
         self.assertTrue((backup_dir / 'Data' / 'Library' / 'Application Support' / 'default.realm').is_file())
         manifest_data = json.loads(manifest.read_text())
-        self.assertTrue(manifest_data.get('equal', True) if isinstance(manifest_data, dict) else True)
+        self.assertTrue(manifest_data['backupVsManifest']['equal'])
+        self.assertTrue(manifest_data['srcDriftDuringBackup']['equal'])
+        self.assertGreater(manifest_data['totalDataBytes'], 0)
+        self.assertTrue(all('sha256' in e for e in manifest_data['entries'] if e['type'] == 'file'))
+        # Also verify the non-APFS stream-copy fallback path explicitly.
+        with patch.object(icost_realm, '_try_clone_tree', return_value=False):
+            fb_dir, fb_manifest = icost_realm.backup_realm_data(self.realm, self.directory, 'unit-fallback')
+        fb_data = json.loads(Path(fb_manifest).read_text())
+        self.assertEqual(fb_data['cloneMethod'], 'stream-copy')
+        self.assertTrue(fb_data['backupVsManifest']['equal'])
+        self.assertEqual(fb_data['totalDataBytes'], manifest_data['totalDataBytes'])
 
     def test_no_openers_or_real_realm_paths_are_used_by_dry_run_commands(self):
         for args in (['record', 'edit', 'REC1', '--amount', '13'],

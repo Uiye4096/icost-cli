@@ -466,6 +466,9 @@ def load_context(kind, options, reader, realm_path):
         raise IcostError('INVALID_ARGUMENTS', 'A valid record ID is required')
     t = target.strip()
     if kind == 'refund-delete':
+        from icost_realm import _raw_capture
+        if reader is _raw_capture and UUID_RE.fullmatch(t):
+            return capture({'action': 'writeContext', 'recordId': t, 'refundFallbackKey': t}, reader, realm_path)
         first = capture({'action': 'writeContext', 'recordId': t}, reader, realm_path)
         if first['data'].get('record') is None and UUID_RE.fullmatch(t):
             return capture({'action': 'writeContext', 'refundKey': t}, reader, realm_path)

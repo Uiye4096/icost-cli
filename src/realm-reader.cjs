@@ -85,20 +85,35 @@ function validateRequest(request) {
        request.toEpochMs <= request.fromEpochMs || request.toEpochMs - request.fromEpochMs > 367 * 86400000)) {
     fail('INVALID_QUERY', 'Finance export requires a bounded date range of at most 367 days');
   }
-  if (request.action === 'categories' &&
-      (typeof request.bookId !== 'string' || !request.bookId || request.bookId.length > 512)) {
-    fail('INVALID_QUERY', 'A stable book ID is required');
+  if (request.action === 'categories') {
+    const hasBookId = request.bookId !== undefined;
+    const hasBook = request.book !== undefined;
+    if (hasBookId && hasBook) {
+      fail('INVALID_QUERY', 'Use either bookId or book, not both');
+    }
+    const sel = hasBook ? request.book : request.bookId;
+    if (typeof sel !== 'string' || !sel || sel.length > 512) {
+      fail('INVALID_QUERY', 'A stable book ID is required');
+    }
   }
   if (request.allBooks !== undefined && typeof request.allBooks !== 'boolean') {
     fail('INVALID_QUERY', 'allBooks must be boolean');
   }
   if (request.action === 'records') {
     if (request.allBooks === true) {
-      if (request.bookId !== undefined) {
+      if (request.bookId !== undefined || request.book !== undefined) {
         fail('INVALID_QUERY', 'Use either bookId or allBooks, not both');
       }
-    } else if (typeof request.bookId !== 'string' || !request.bookId || request.bookId.length > 512) {
-      fail('INVALID_QUERY', 'A stable book ID is required');
+    } else {
+      const hasBookId = request.bookId !== undefined;
+      const hasBook = request.book !== undefined;
+      if (hasBookId && hasBook) {
+        fail('INVALID_QUERY', 'Use either bookId or book, not both');
+      }
+      const sel = hasBook ? request.book : request.bookId;
+      if (typeof sel !== 'string' || !sel || sel.length > 512) {
+        fail('INVALID_QUERY', 'A stable book ID is required');
+      }
     }
   }
   if (request.includeInactive !== undefined && typeof request.includeInactive !== 'boolean') {
@@ -162,11 +177,15 @@ function validateRequest(request) {
   }
   if (request.action === 'writeContext') {
     for (const key of ['recordId', 'accountId', 'tagId', 'tagGroupId', 'categoryId', 'savingId', 'claimId',
-                       'budgetId', 'bookId', 'refundKey', 'feeKey', 'batchId',
-                       'combinationId', 'regularId', 'installmentId', 'templateId']) {
+                       'budgetId', 'bookId', 'refundKey', 'refundFallbackKey', 'feeKey', 'batchId',
+                       'combinationId', 'regularId', 'installmentId', 'templateId',
+                       'accountSelector', 'tagSelector', 'savingSelector']) {
       if (request[key] !== undefined && (typeof request[key] !== 'string' || !request[key] || request[key].length > 512)) {
         fail('INVALID_QUERY', `${key} must be a non-empty string up to 512 characters`);
       }
+    }
+    if (request.accountKind !== undefined && request.accountKind !== 'borrow' && request.accountKind !== 'lend') {
+      fail('INVALID_QUERY', 'accountKind must be borrow or lend');
     }
     if (request.batchRequestIds !== undefined) {
       if (!Array.isArray(request.batchRequestIds) || request.batchRequestIds.length > 500 ||
@@ -505,36 +524,105 @@ function builtinDefaultBook(realm, hasModel) {
   };
 }
 function query(realm, request) {
-  const hasModel = name => realm.schema.some(m => m.name === name);
-  const customBooks = Array.from(realm.objects('ICMutipleBookModel')).map(bookDetail);
-  const defaultBook = builtinDefaultBook(realm, hasModel);
-  const allBooks = [defaultBook, ...customBooks];
-  const allCategories = Array.from(realm.objects('ICRecordTypeModelV2')).map(row => ({
-    id: row.pKey, title: row.title, bookId: row.bookId, type: row.type, level: row.level,
-    parentId: row.releatedTypePkey, status: row.status, deleted: row.isDeleted, archived: row.isArchived,
-    iconName: row.imageName, imageName: row.imageName, iconStyle: row.iconStyle,
-    iconColorHex: row.iconColorHex === undefined ? null : row.iconColorHex,
-    customIconUrl: row.customIconUrl === undefined ? null : row.customIconUrl,
-    index: row.index, isDefault: row.isDefault, timestamp: row.timestamp, modifyTp: row.modifyTp,
-    syncStatus: row.syncStatus,
-  }));
-  const allAccounts = Array.from(realm.objects('ICAssetModel')).map(accountDetail);
-  const allTags = Array.from(realm.objects('ICRecordTagModel')).map(tagRef);
-  const allTagGroups = Array.from(realm.objects('ICRecordTagGroupModel')).map(tagGroupRef);
+  const schemaByName = new Map(realm.schema.map(m => [m.name, m]));
+  const hasModel = name => schemaByName.has(name);
+  const findByPKey = (cls, id, dupMsg) => {
+    const model = schemaByName.get(cls);
+    if (model && model.primaryKey === 'pKey') {
+      return realm.objectForPrimaryKey(cls, id) || null;
+    }
+    const rows = realm.objects(cls).filtered('pKey == $0', id);
+    if (rows.length > 1) fail('READER_FAILED', dupMsg || `Duplicate ${cls} primary key`);
+    return rows.length ? rows[0] : null;
+  };
+  let _allBooks = null;
+  let _allCategories = null;
+  let _allAccounts = null;
+  let _allTags = null;
+  let _allTagGroups = null;
+  const getAllBooks = () => {
+    if (_allBooks === null) {
+      const customBooks = Array.from(realm.objects('ICMutipleBookModel')).map(bookDetail);
+      const defaultBook = builtinDefaultBook(realm, hasModel);
+      _allBooks = [defaultBook, ...customBooks];
+    }
+    return _allBooks;
+  };
+  const getAllCategories = () => {
+    if (_allCategories === null) {
+      _allCategories = Array.from(realm.objects('ICRecordTypeModelV2')).map(row => ({
+        id: row.pKey, title: row.title, bookId: row.bookId, type: row.type, level: row.level,
+        parentId: row.releatedTypePkey, status: row.status, deleted: row.isDeleted, archived: row.isArchived,
+        iconName: row.imageName, imageName: row.imageName, iconStyle: row.iconStyle,
+        iconColorHex: row.iconColorHex === undefined ? null : row.iconColorHex,
+        customIconUrl: row.customIconUrl === undefined ? null : row.customIconUrl,
+        index: row.index, isDefault: row.isDefault, timestamp: row.timestamp, modifyTp: row.modifyTp,
+        syncStatus: row.syncStatus,
+      }));
+    }
+    return _allCategories;
+  };
+  const getAllAccounts = () => {
+    if (_allAccounts === null) {
+      _allAccounts = Array.from(realm.objects('ICAssetModel')).map(accountDetail);
+    }
+    return _allAccounts;
+  };
+  const getAllTags = () => {
+    if (_allTags === null) {
+      _allTags = Array.from(realm.objects('ICRecordTagModel')).map(tagRef);
+    }
+    return _allTags;
+  };
+  const getAllTagGroups = () => {
+    if (_allTagGroups === null) {
+      _allTagGroups = Array.from(realm.objects('ICRecordTagGroupModel')).map(tagGroupRef);
+    }
+    return _allTagGroups;
+  };
   // Active state for books/categories is status 0 or 1; status 2 is soft-deleted.
   const isActiveStatus = row => row.status === 0 || row.status === 1;
   const activeBook = row => isActiveStatus(row) && !row.archived;
   const activeCategory = row => isActiveStatus(row) && !row.archived && !row.deleted;
+  const resolveActiveBook = selector => {
+    const candidates = getAllBooks().filter(activeBook);
+    const trimmed = typeof selector === 'string' ? selector.trim() : '';
+    const byId = candidates.filter(row => row.id === selector);
+    if (byId.length === 1) return byId[0];
+    if (byId.length > 1) fail('AMBIGUOUS', 'Multiple items match; pass the stable ID');
+    const byTitle = candidates.filter(row => row.title === selector);
+    if (byTitle.length === 1) return byTitle[0];
+    if (byTitle.length > 1) fail('AMBIGUOUS', 'Multiple items match; pass the stable ID');
+    if (trimmed.toLowerCase() === 'default' || trimmed === '默认账本') {
+      const def = candidates.filter(row => row.isBuiltinDefault || row.id === 'default');
+      if (def.length === 1) return def[0];
+    }
+    fail('NOT_FOUND', 'No matching item');
+  };
   switch (request.action) {
     case 'tags': {
+      const allTags = getAllTags();
+      const allTagGroups = getAllTagGroups();
       const stats = collectTagStats(realm, allTags);
       const groupById = new Map(allTagGroups.map(group => [group.id, group]));
+      const groupOrder = new Map(allTagGroups.map((g, idx) => [g.id, idx]));
+      const tagOrder = new Map(allTags.map((t, idx) => [t.id, idx]));
+      const membersByGroup = new Map();
+      for (const tag of allTags) {
+        if (!tag.groupId) continue;
+        let list = membersByGroup.get(tag.groupId);
+        if (!list) {
+          list = [];
+          membersByGroup.set(tag.groupId, list);
+        }
+        list.push(tag);
+      }
       const groups = allTagGroups.map(group => {
-        const members = allTags.filter(tag => tag.groupId === group.id);
+        const members = membersByGroup.get(group.id) || [];
         return {...group, tagCount: members.length,
           activeTagCount: members.filter(tag => !tag.archived).length};
       });
-      groups.sort((a, b) => (a.index - b.index) || (allTagGroups.findIndex(g => g.id === a.id) - allTagGroups.findIndex(g => g.id === b.id)));
+      groups.sort((a, b) => (a.index - b.index) || (groupOrder.get(a.id) - groupOrder.get(b.id)));
       const tags = allTags.map(tag => ({
         ...tag,
         groupTitle: tag.groupId ? (groupById.get(tag.groupId) || {}).title || null : null,
@@ -542,7 +630,7 @@ function query(realm, request) {
         usageActiveCount: stats.usage.get(tag.id) || 0,
         templateUsageCount: stats.templateUsage.get(tag.id) || 0,
       }));
-      tags.sort((a, b) => (a.index - b.index) || (allTags.findIndex(t => t.id === a.id) - allTags.findIndex(t => t.id === b.id)));
+      tags.sort((a, b) => (a.index - b.index) || (tagOrder.get(a.id) - tagOrder.get(b.id)));
       return {
         groups, tags,
         dangling: {
@@ -577,22 +665,24 @@ function query(realm, request) {
       return {realmReadable: true, realmVersion: JSON.parse(fs.readFileSync(
         path.join(__dirname, '..', 'node_modules/realm/package.json'), 'utf8')).version,
         nodeVersion: process.version, modelsCount: realm.schema.length};
-    case 'books': return {items: allBooks.filter(row => request.includeArchived ? isActiveStatus(row) : activeBook(row))};
+    case 'books': return {items: getAllBooks().filter(row => request.includeArchived ? isActiveStatus(row) : activeBook(row))};
     case 'budgets': {
       const items = hasModel('ICBudgetModel') ? Array.from(realm.objects('ICBudgetModel'), budgetDetail) : [];
-      return {items, books: allBooks, categories: allCategories};
+      return {items, books: getAllBooks(), categories: getAllCategories()};
     }
-    case 'accounts': return {items: allAccounts.filter(row =>
+    case 'accounts': return {items: getAllAccounts().filter(row =>
       (request.includeInactive || (row.status === 1 && !row.archived && !row.hidden)) &&
       (request.currency === undefined || row.currency === request.currency))};
     case 'categories': {
-      if (request.bookId === 'default') {
+      const targetBookId = request.book !== undefined ? resolveActiveBook(request.book).id : request.bookId;
+      const allCategories = getAllCategories();
+      if (targetBookId === 'default') {
         return {items: allCategories.filter(row =>
           (row.bookId === null || row.bookId === '') && (row.status === 0 || row.status === 1) &&
           !row.archived && !row.deleted)};
       }
       return {items: allCategories.filter(row =>
-        row.bookId === request.bookId && activeCategory(row))};
+        row.bookId === targetBookId && activeCategory(row))};
     }
     case 'assetGroups': return {items: Array.from(realm.objects('ICAssetGroupModel'), assetGroupRef)};
     case 'savings': {
@@ -612,12 +702,13 @@ function query(realm, request) {
       }
       const relatedRecords = {};
       for (const rid of relatedIds) {
-        const rows = realm.objects('ICRecordModel').filtered('pKey == $0', rid);
-        if (rows.length) relatedRecords[rid] = recordDetail(rows[0]);
+        const hit = findByPKey('ICRecordModel', rid, 'Duplicate record primary key');
+        if (hit) relatedRecords[rid] = recordDetail(hit);
       }
-      return {items: savings, relatedRecords, accounts: allAccounts};
+      return {items: savings, relatedRecords, accounts: getAllAccounts()};
     }
     case 'debts': {
+      const allAccounts = getAllAccounts();
       const debtAccounts = allAccounts.filter(a => a.accountType === 2);
       const debtIds = new Set(debtAccounts.map(a => a.id));
       const records = [];
@@ -630,13 +721,13 @@ function query(realm, request) {
       records.sort((a, b) => (b.timestamp - a.timestamp) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       return {accounts: debtAccounts, allAccounts, records};
     }
-    case 'catalog': return {books: allBooks, categories: allCategories, accounts: allAccounts};
+    case 'catalog': return {books: getAllBooks(), categories: getAllCategories(), accounts: getAllAccounts()};
     case 'finance': {
       const rows = realm.objects('ICRecordModel').filtered(
         '(status == 0 OR status == 1) AND timestamp >= $0 AND timestamp < $1',
         request.fromEpochMs, request.toEpochMs).sorted([['timestamp', true], ['pKey', false]]);
       if (rows.length > 100000) fail('INVALID_QUERY', 'Finance export exceeds 100000 records; narrow the date range');
-      return {books: allBooks, categories: allCategories, accounts: allAccounts,
+      return {books: getAllBooks(), categories: getAllCategories(), accounts: getAllAccounts(),
         records: Array.from(rows, recordDetail), total: rows.length};
     }
     case 'fullAudit': {
@@ -659,8 +750,8 @@ function query(realm, request) {
         } catch (error) { currencyRates = null; }
       }
       return {
-        books: allBooks, categories: allCategories, accounts: allAccounts,
-        tags: allTags, tagGroups: allTagGroups, regularPlans, templates,
+        books: getAllBooks(), categories: getAllCategories(), accounts: getAllAccounts(),
+        tags: getAllTags(), tagGroups: getAllTagGroups(), regularPlans, templates,
         budgets: hasModel('ICBudgetModel') ? Array.from(realm.objects('ICBudgetModel'), budgetDetail) : [],
         savings: Array.from(realm.objects('ICSavingRecordModel'), savingDetail),
         currencyRates,
@@ -672,12 +763,12 @@ function query(realm, request) {
       const instRecords = Array.from(realm.objects('ICRecordModel')
         .filtered('(status == 0 OR status == 1) AND (installmentPKey != nil AND installmentPKey != $0 OR (type == 3 AND (transferType == 4 OR transferType == 5 OR transferType == 6)))', ''),
         recordDetail);
-      return {items: plans, installmentRecords: instRecords, books: allBooks, categories: allCategories,
-        accounts: allAccounts, tags: allTags};
+      return {items: plans, installmentRecords: instRecords, books: getAllBooks(), categories: getAllCategories(),
+        accounts: getAllAccounts(), tags: getAllTags()};
     }
     case 'templates': {
       const items = hasModel('ICTempleteModel') ? Array.from(realm.objects('ICTempleteModel'), templateDetail) : [];
-      return {items, books: allBooks, categories: allCategories, accounts: allAccounts};
+      return {items, books: getAllBooks(), categories: getAllCategories(), accounts: getAllAccounts()};
     }
     case 'images': {
       const imageModels = hasModel('ICImageRecordModel') ? Array.from(realm.objects('ICImageRecordModel'), imageRecordRef) : [];
@@ -687,7 +778,7 @@ function query(realm, request) {
         const hasData = Boolean(row.images && row.images.byteLength);
         if (hasKeys || hasData) linkedRecords.push(recordDetail(row));
       }
-      return {imageModels, records: linkedRecords, books: allBooks, categories: allCategories, accounts: allAccounts};
+      return {imageModels, records: linkedRecords, books: getAllBooks(), categories: getAllCategories(), accounts: getAllAccounts()};
     }
     case 'systemTables': {
       const tableCounts = realm.schema.map(m => ({name: m.name, rows: realm.objects(m.name).length}));
@@ -715,6 +806,8 @@ function query(realm, request) {
       };
     }
     case 'context': {
+      const allBooks = getAllBooks();
+      const allCategories = getAllCategories();
       const selector = request.book || request.bookId;
       const candidates = allBooks.filter(activeBook);
       const byId = candidates.filter(row => row.id === selector);
@@ -731,17 +824,15 @@ function query(realm, request) {
       const matches = realm.objects('ICRecordModel').filtered(
         '(status == 0 OR status == 1) AND (remark == $0 OR remark BEGINSWITH $1)', request.marker, request.marker + '\n');
       return {books: allBooks, categories,
-        accounts: allAccounts, tags: allTags, records: matches.slice(0, 2).map(record), matchCount: matches.length};
+        accounts: getAllAccounts(), tags: getAllTags(), records: matches.slice(0, 2).map(record), matchCount: matches.length};
     }
     case 'recordLookup': {
-      const rows = realm.objects('ICRecordModel').filtered('pKey == $0', request.recordId);
-      if (rows.length > 1) fail('READER_FAILED', 'Duplicate record primary key');
-      return {item: rows.length ? recordDetail(rows[0]) : null};
+      const hit = findByPKey('ICRecordModel', request.recordId, 'Duplicate record primary key');
+      return {item: hit ? recordDetail(hit) : null};
     }
     case 'accountLookup': {
-      const rows = realm.objects('ICAssetModel').filtered('pKey == $0', request.accountId);
-      if (rows.length > 1) fail('READER_FAILED', 'Duplicate account primary key');
-      if (!rows.length) return {item: null, touchRecord: null};
+      const hit = findByPKey('ICAssetModel', request.accountId, 'Duplicate account primary key');
+      if (!hit) return {item: null, touchRecord: null};
       const related = realm.objects('ICRecordModel').filtered(
         '(status == 0 OR status == 1) AND (accountID == $0 OR fromAccountID == $0 OR toAccountID == $0)',
         request.accountId).sorted([['timestamp', true], ['pKey', false]]);
@@ -752,7 +843,7 @@ function query(realm, request) {
           break;
         }
       }
-      return {item: accountDetail(rows[0]), touchRecord};
+      return {item: accountDetail(hit), touchRecord};
     }
     case 'accountAnchors': {
       const limit = request.limit === undefined ? 5 : request.limit;
@@ -773,6 +864,36 @@ function query(realm, request) {
       return {base: 'CNY', rates, sourceModelId: model.pKey, sourceTimestamp: model.timestamp};
     }
     case 'writeContext': {
+      const allBooks = getAllBooks();
+      const allCategories = getAllCategories();
+      const allAccounts = getAllAccounts();
+      const allTags = getAllTags();
+      const allTagGroups = getAllTagGroups();
+      const allSavings = Array.from(realm.objects('ICSavingRecordModel'), savingDetail);
+      let effectiveAccountId = request.accountId;
+      if (effectiveAccountId === undefined && request.accountSelector !== undefined) {
+        let pool = allAccounts;
+        if (request.accountKind === 'borrow' || request.accountKind === 'lend') {
+          const dep = request.accountKind === 'borrow' ? 0 : 1;
+          pool = allAccounts.filter(a => a.accountType === 2 && a.depositType === dep && a.status !== 2);
+        }
+        const byId = pool.filter(a => a.id === request.accountSelector);
+        const matches = byId.length ? byId : pool.filter(a => a.title === request.accountSelector);
+        if (matches.length === 1) effectiveAccountId = matches[0].id;
+      }
+      let effectiveTagId = request.tagId;
+      if (effectiveTagId === undefined && request.tagSelector !== undefined) {
+        const byId = allTags.filter(t => t.id === request.tagSelector);
+        const matches = byId.length ? byId : allTags.filter(t => t.title === request.tagSelector);
+        if (matches.length === 1) effectiveTagId = matches[0].id;
+      }
+      let effectiveSavingId = request.savingId;
+      if (effectiveSavingId === undefined && request.savingSelector !== undefined) {
+        const activeSavings = allSavings.filter(s => s.status !== 2);
+        const byId = activeSavings.filter(s => s.id === request.savingSelector);
+        const matches = byId.length ? byId : activeSavings.filter(s => s.planName === request.savingSelector);
+        if (matches.length === 1) effectiveSavingId = matches[0].id;
+      }
       let tagItem = null;
       let tagGroupItem = null;
       let categoryItem = null;
@@ -783,29 +904,24 @@ function query(realm, request) {
       let recordMap = {};
       if (request.recordIds !== undefined) {
         for (const id of request.recordIds) {
-          const rows = realm.objects('ICRecordModel').filtered('pKey == $0', id);
-          if (rows.length > 1) fail('READER_FAILED', 'Duplicate record primary key');
-          recordMap[id] = rows.length ? recordDetail(rows[0]) : null;
+          const hit = findByPKey('ICRecordModel', id, 'Duplicate record primary key');
+          recordMap[id] = hit ? recordDetail(hit) : null;
         }
       }
-      if (request.tagId !== undefined) {
-        const rows = realm.objects('ICRecordTagModel').filtered('pKey == $0', request.tagId);
-        if (rows.length > 1) fail('READER_FAILED', 'Duplicate tag primary key');
-        tagItem = rows.length ? tagRef(rows[0]) : null;
+      if (effectiveTagId !== undefined) {
+        const hit = findByPKey('ICRecordTagModel', effectiveTagId, 'Duplicate tag primary key');
+        tagItem = hit ? tagRef(hit) : null;
         tagRefs = Array.from(realm.objects('ICRecordModel'))
-          .filter(row => (row.status === 0 || row.status === 1) && tagIdsOf(row.tagKeys).includes(request.tagId))
+          .filter(row => (row.status === 0 || row.status === 1) && tagIdsOf(row.tagKeys).includes(effectiveTagId))
           .map(recordDetail);
       }
       if (request.tagGroupId !== undefined) {
-        const rows = realm.objects('ICRecordTagGroupModel').filtered('pKey == $0', request.tagGroupId);
-        if (rows.length > 1) fail('READER_FAILED', 'Duplicate tag group primary key');
-        tagGroupItem = rows.length ? tagGroupRef(rows[0]) : null;
+        const hit = findByPKey('ICRecordTagGroupModel', request.tagGroupId, 'Duplicate tag group primary key');
+        tagGroupItem = hit ? tagGroupRef(hit) : null;
       }
       if (request.categoryId !== undefined) {
-        const rows = realm.objects('ICRecordTypeModelV2').filtered('pKey == $0', request.categoryId);
-        if (rows.length > 1) fail('READER_FAILED', 'Duplicate category primary key');
-        const cats = Array.from(rows);
-        categoryItem = cats.length ? allCategories.find(c => c.id === request.categoryId) : null;
+        const hit = findByPKey('ICRecordTypeModelV2', request.categoryId, 'Duplicate category primary key');
+        categoryItem = hit ? allCategories.find(c => c.id === request.categoryId) : null;
         categoryRefs = Array.from(realm.objects('ICRecordModel')
           .filtered('(status == 0 OR status == 1) AND typePkey == $0', request.categoryId)).map(recordDetail);
         templateRefs = Array.from(realm.objects('PSRegularAccountingModel'))
@@ -813,29 +929,28 @@ function query(realm, request) {
           .map(row => ({id: row.pKey, name: row.name, typePkey: row.typePkey,
             typeIconTitle: row.typeIconTitle, typeIconName: row.typeIconName, status: row.status}));
         for (const row of realm.objects('ICBudgetModel')) {
-          let hit = false;
+          let hitBudget = false;
           if (typeof row.categoryBudgets === 'string' && row.categoryBudgets) {
             try {
               const parsed = JSON.parse(row.categoryBudgets);
               if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) &&
-                  Object.prototype.hasOwnProperty.call(parsed, request.categoryId)) hit = true;
+                  Object.prototype.hasOwnProperty.call(parsed, request.categoryId)) hitBudget = true;
             } catch (error) { /* unreadable budget JSON is reported below as raw */ }
           }
           if (typeof row.noCountCategory === 'string' && row.noCountCategory) {
             try {
               const parsed = JSON.parse(row.noCountCategory);
-              if (Array.isArray(parsed) && parsed.includes(request.categoryId)) hit = true;
+              if (Array.isArray(parsed) && parsed.includes(request.categoryId)) hitBudget = true;
             } catch (error) { /* ignore malformed noCountCategory */ }
           }
-          if (hit) budgetRefs.push({id: row.pKey, status: row.status, budgetType: row.budgetType,
+          if (hitBudget) budgetRefs.push({id: row.pKey, status: row.status, budgetType: row.budgetType,
             year: row.year, month: row.month});
         }
       }
       let recordItem = null;
       if (request.recordId !== undefined) {
-        const rows = realm.objects('ICRecordModel').filtered('pKey == $0', request.recordId);
-        if (rows.length > 1) fail('READER_FAILED', 'Duplicate record primary key');
-        recordItem = rows.length ? recordDetail(rows[0]) : null;
+        const hit = findByPKey('ICRecordModel', request.recordId, 'Duplicate record primary key');
+        recordItem = hit ? recordDetail(hit) : null;
       }
       let claimGroup = [];
       const recordClaimId = (recordItem && recordItem.financialContext && recordItem.financialContext.claimId) ? recordItem.financialContext.claimId : null;
@@ -847,7 +962,7 @@ function query(realm, request) {
       }
       let refundGroup = [];
       const recRefundKey = (recordItem && recordItem.financialContext && recordItem.financialContext.refundRelatedPkey) ? recordItem.financialContext.refundRelatedPkey : null;
-      const refundLookupRaw = request.refundKey !== undefined ? request.refundKey : recRefundKey;
+      const refundLookupRaw = request.refundKey !== undefined ? request.refundKey : (recRefundKey || request.refundFallbackKey || null);
       if (refundLookupRaw) {
         const wantedTokens = new Set(String(refundLookupRaw).split(',').map(s => s.trim()).filter(Boolean));
         if (wantedTokens.size) {
@@ -871,12 +986,12 @@ function query(realm, request) {
             feePair.push(recordDetail(row));
           }
         };
-        const centerRows = realm.objects('ICRecordModel').filtered('pKey == $0', feeLookupId);
-        if (centerRows.length) {
-          const center = centerRows[0];
+        const center = findByPKey('ICRecordModel', feeLookupId, 'Duplicate record primary key');
+        if (center) {
           addFeeRow(center);
           if (center.feeRelatedPkey) {
-            for (const pr of realm.objects('ICRecordModel').filtered('pKey == $0', center.feeRelatedPkey)) addFeeRow(pr);
+            const partner = findByPKey('ICRecordModel', center.feeRelatedPkey, 'Duplicate record primary key');
+            if (partner) addFeeRow(partner);
           }
         }
         for (const parentRow of realm.objects('ICRecordModel').filtered('feeRelatedPkey == $0', feeLookupId)) {
@@ -921,14 +1036,13 @@ function query(realm, request) {
       let accountTemplateRefs = [];
       let futureRecordCount = null;
       let futureAnchorCount = null;
-      if (request.accountId !== undefined) {
-        const rows = realm.objects('ICAssetModel').filtered('pKey == $0', request.accountId);
-        if (rows.length > 1) fail('READER_FAILED', 'Duplicate account primary key');
-        if (rows.length) {
-          accountItem = accountDetail(rows[0]);
+      if (effectiveAccountId !== undefined) {
+        const hit = findByPKey('ICAssetModel', effectiveAccountId, 'Duplicate account primary key');
+        if (hit) {
+          accountItem = accountDetail(hit);
           const related = realm.objects('ICRecordModel').filtered(
             '(status == 0 OR status == 1) AND (accountID == $0 OR fromAccountID == $0 OR toAccountID == $0)',
-            request.accountId).sorted([['timestamp', true], ['pKey', false]]);
+            effectiveAccountId).sorted([['timestamp', true], ['pKey', false]]);
           for (const r of related) {
             if (typeof r.price === 'string' && r.type !== 2) {
               touchRecord = {id: r.pKey, price: r.price, modifyTp: r.modifyTp, syncStatus: r.syncStatus, status: r.status};
@@ -937,21 +1051,21 @@ function query(realm, request) {
           }
           accountRefs = Array.from(realm.objects('ICRecordModel').filtered(
             '(status == 0 OR status == 1) AND (accountID == $0 OR fromAccountID == $0 OR toAccountID == $0 OR feeInAssetPkey == $0 OR discountInAssetPkey == $0)',
-            request.accountId), recordDetail);
+            effectiveAccountId), recordDetail);
           accountTemplateRefs = Array.from(realm.objects('PSRegularAccountingModel'))
-            .filter(row => row.status !== 2 && (row.accountID === request.accountId ||
-              row.toAccountID === request.accountId || row.feeAccountID === request.accountId ||
-              row.discountAccountID === request.accountId || row.installmentAccountId === request.accountId))
+            .filter(row => row.status !== 2 && (row.accountID === effectiveAccountId ||
+              row.toAccountID === effectiveAccountId || row.feeAccountID === effectiveAccountId ||
+              row.discountAccountID === effectiveAccountId || row.installmentAccountId === effectiveAccountId))
             .map(row => ({id: row.pKey, name: row.name, status: row.status}));
           anchors = Array.from(realm.objects('ICRecordModel')
-            .filtered('type == 2 AND accountID == $0', request.accountId)
+            .filtered('type == 2 AND accountID == $0', effectiveAccountId)
             .sorted([['timestamp', true], ['pKey', false]]).slice(0, 5), recordDetail);
           if (typeof request.nowEpochMs === 'number') {
             futureRecordCount = 0;
             futureAnchorCount = 0;
             const scoped = realm.objects('ICRecordModel').filtered(
               '(status == 0 OR status == 1) AND (accountID == $0 OR fromAccountID == $0 OR toAccountID == $0) AND timestamp > $1',
-              request.accountId, request.nowEpochMs);
+              effectiveAccountId, request.nowEpochMs);
             for (const r of scoped) {
               if (r.type === 2) futureAnchorCount++; else futureRecordCount++;
             }
@@ -960,19 +1074,18 @@ function query(realm, request) {
       }
       let savingItem = null;
       let savingRefs = {};
-      if (request.savingId !== undefined) {
-        const rows = realm.objects('ICSavingRecordModel').filtered('pKey == $0', request.savingId);
-        if (rows.length > 1) fail('READER_FAILED', 'Duplicate saving primary key');
-        if (rows.length) {
-          savingItem = savingDetail(rows[0]);
+      if (effectiveSavingId !== undefined) {
+        const hit = findByPKey('ICSavingRecordModel', effectiveSavingId, 'Duplicate saving primary key');
+        if (hit) {
+          savingItem = savingDetail(hit);
           if (typeof savingItem.relatedJson === 'string' && savingItem.relatedJson) {
             try {
               const parsed = JSON.parse(savingItem.relatedJson);
               if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
                 for (const rid of Object.values(parsed)) {
                   if (typeof rid === 'string' && rid) {
-                    const rrows = realm.objects('ICRecordModel').filtered('pKey == $0', rid);
-                    if (rrows.length) savingRefs[rid] = recordDetail(rrows[0]);
+                    const rhit = findByPKey('ICRecordModel', rid, 'Duplicate record primary key');
+                    if (rhit) savingRefs[rid] = recordDetail(rhit);
                   }
                 }
               }
@@ -1028,15 +1141,14 @@ function query(realm, request) {
             combinationGroup.push(recordDetail(row));
           }
         };
-        const centerRows = realm.objects('ICRecordModel').filtered('pKey == $0', request.combinationId);
-        if (centerRows.length) {
-          const center = centerRows[0];
+        const center = findByPKey('ICRecordModel', request.combinationId, 'Duplicate record primary key');
+        if (center) {
           addCombo(center);
           let mainRow = center;
           if (center.combinationFlag === 0 && center.combinationRelatedPkey) {
-            const pRows = realm.objects('ICRecordModel').filtered('pKey == $0', center.combinationRelatedPkey);
-            if (pRows.length) {
-              mainRow = pRows[0];
+            const pRow = findByPKey('ICRecordModel', center.combinationRelatedPkey, 'Duplicate record primary key');
+            if (pRow) {
+              mainRow = pRow;
               addCombo(mainRow);
             }
           }
@@ -1045,7 +1157,8 @@ function query(realm, request) {
               for (const tok of String(mainRow.combinationRelatedPkey).split(',')) {
                 const t = tok.trim();
                 if (!t) continue;
-                for (const cr of realm.objects('ICRecordModel').filtered('pKey == $0', t)) addCombo(cr);
+                const cr = findByPKey('ICRecordModel', t, 'Duplicate record primary key');
+                if (cr) addCombo(cr);
               }
             }
             for (const cr of realm.objects('ICRecordModel').filtered('combinationRelatedPkey == $0', mainRow.pKey)) {
@@ -1090,7 +1203,7 @@ function query(realm, request) {
         existingRecordPkeys, existingRefundKeys,
         account: accountItem, touchRecord, anchors, latestAnchorsByAccount, accountRefs, accountTemplateRefs, currencyRates,
         futureRecordCount, futureAnchorCount,
-        savings: Array.from(realm.objects('ICSavingRecordModel'), savingDetail),
+        savings: allSavings,
         saving: savingItem, savingRefs,
         tags: allTags, tagGroups: allTagGroups,
         tag: tagItem, tagRefs, tagGroup: tagGroupItem, category: categoryItem, categoryRefs,
@@ -1099,19 +1212,24 @@ function query(realm, request) {
     }
     case 'records': {
       let rows = realm.objects('ICRecordModel').filtered('status == 0 OR status == 1');
+      let resolvedBookId = null;
       if (!request.allBooks) {
-        if (request.bookId === 'default') {
+        const targetBookId = request.book !== undefined ? resolveActiveBook(request.book).id : request.bookId;
+        resolvedBookId = targetBookId;
+        if (targetBookId === 'default') {
           rows = rows.filtered('mutipleBookPkey == nil OR mutipleBookPkey == ""');
         } else {
-          rows = rows.filtered('mutipleBookPkey == $0', request.bookId);
+          rows = rows.filtered('mutipleBookPkey == $0', targetBookId);
         }
       }
       if (request.currency !== undefined) rows = rows.filtered('currency == $0', request.currency);
       if (request.fromEpochMs != null) rows = rows.filtered('timestamp >= $0', request.fromEpochMs);
       if (request.toEpochMs != null) rows = rows.filtered('timestamp < $0', request.toEpochMs);
       rows = rows.sorted([['timestamp', true], ['pKey', false]]);
-      return {items: rows.slice(request.offset, request.offset + request.limit).map(record),
+      const payload = {items: rows.slice(request.offset, request.offset + request.limit).map(record),
         total: rows.length, offset: request.offset, limit: request.limit};
+      if (request.book !== undefined) payload.resolvedBookId = resolvedBookId;
+      return payload;
     }
   }
 }
@@ -1129,7 +1247,7 @@ function main() {
     const data = query(realm, request);
     console.log(JSON.stringify({schemaVersion: realm.schemaVersion, data}));
   } catch (error) {
-    const known = ['UNSAFE_SNAPSHOT', 'INVALID_QUERY', 'SCHEMA_UNSUPPORTED'];
+    const known = ['UNSAFE_SNAPSHOT', 'INVALID_QUERY', 'SCHEMA_UNSUPPORTED', 'NOT_FOUND', 'AMBIGUOUS'];
     const code = error.code === 'MODULE_NOT_FOUND' ? 'DEPENDENCY_MISSING' :
       error.code === 'ERR_DLOPEN_FAILED' ? 'DEPENDENCY_UNAVAILABLE' :
       known.includes(error.code) ? error.code : 'READER_FAILED';

@@ -601,7 +601,28 @@ test('builtin default book projects ICMutipleBookDefaultStyleModel, null/empty c
 
     assert.throws(() => validateRequest({action: 'records', allBooks: true, bookId: 'default', limit: 20, offset: 0}));
     assert.throws(() => validateRequest({action: 'records', allBooks: 'yes', limit: 20, offset: 0}));
+    assert.throws(() => validateRequest({action: 'records', bookId: 'default', book: 'default', limit: 20, offset: 0}));
+    assert.throws(() => validateRequest({action: 'categories', bookId: 'default', book: 'default'}));
+
+    // Single-shot book selector on categories & records
+    const catsByName = read({action: 'categories', book: '默认账本'}, target).data.items;
+    assert.deepEqual(catsByName.map(c => c.id).sort(), ['0food', 'def-null']);
+    const recsByName = read({action: 'records', book: '日常', limit: 20, offset: 0}, target).data;
+    assert.equal(recsByName.resolvedBookId, 'book-1');
+    assert.deepEqual(recsByName.items.map(r => r.id), ['b1-r1']);
+    const missingBook = spawnSync(process.execPath, [path.join(__dirname, '..', 'src', 'realm-reader.cjs'), target],
+      {input: JSON.stringify({action: 'records', book: 'no-such-book', limit: 20, offset: 0}), encoding: 'utf8', timeout: 15000});
+    assert.equal(missingBook.status, 1);
+    assert.equal(JSON.parse(missingBook.stderr).code, 'NOT_FOUND');
   } finally {
     fs.rmSync(other, {recursive: true, force: true});
   }
+});
+
+test('writeContext single-shot accountSelector and tagSelector resolve cleanly', () => {
+  const ctx = read({action: 'writeContext', accountSelector: 'account-1', tagSelector: 'tag-zero'}).data;
+  assert.equal(ctx.account.id, 'account-1');
+  assert.equal(ctx.tag.id, 'tag-active-0');
+  const miss = read({action: 'writeContext', accountSelector: 'no-such-acct'}).data;
+  assert.equal(miss.account, null);
 });
