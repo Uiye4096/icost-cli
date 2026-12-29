@@ -967,6 +967,37 @@ class SnapshotTests(unittest.TestCase):
         with self.assertRaises(icost.IcostError):
             icost_reader.capture({'action': 'doctor'}, source=link, info_path=self.info)
 
+    def test_reader_engine_selection_and_fallback(self):
+        with patch.dict(os.environ, {'ICOST_READER_ENGINE': 'node'}), \
+             patch('icost_reader.shutil.which', return_value='/usr/bin/node'):
+            cmd, native = icost_reader._reader_command(self.source)
+        self.assertFalse(native)
+        self.assertEqual(cmd[0], '/usr/bin/node')
+        self.assertTrue(cmd[1].endswith('realm-reader.cjs'))
+
+        with patch.dict(os.environ, {'ICOST_READER_ENGINE': 'auto'}), \
+             patch('icost_reader._native_reader_path', return_value=Path('/fake/icost-realm-writer')):
+            cmd, native = icost_reader._reader_command(self.source)
+        self.assertTrue(native)
+        self.assertEqual(cmd, ['/fake/icost-realm-writer', 'query', str(self.source)])
+
+        # Older binary lacking `query` falls back to Node cleanly in auto mode.
+        calls = []
+        def run_side_effect(command, **kwargs):
+            calls.append(command)
+            if command[0] == '/fake/icost-realm-writer':
+                return subprocess.CompletedProcess(command, 2, '{"ok":false,"code":"INVALID_ARGUMENT","error":"unknown command: query"}\n', '')
+            return subprocess.CompletedProcess(command, 0, json.dumps({'schemaVersion': 25101000101, 'data': {'ok': True}}), '')
+        with patch.dict(os.environ, {'ICOST_READER_ENGINE': 'auto'}), \
+             patch('icost_reader._native_reader_path', return_value=Path('/fake/icost-realm-writer')), \
+             patch('icost_reader.shutil.which', return_value='/usr/bin/node'), \
+             patch('icost_reader.subprocess.run', side_effect=run_side_effect):
+            resp = self.capture()
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][0], '/fake/icost-realm-writer')
+        self.assertEqual(calls[1][0], '/usr/bin/node')
+        self.assertEqual(resp['data'], {'ok': True})
+
 
 if __name__ == '__main__':
     unittest.main()
