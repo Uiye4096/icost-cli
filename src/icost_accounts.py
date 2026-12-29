@@ -285,10 +285,11 @@ def _book_json_dumps(book) -> str:
 # --------------------------------------------------------------------- context
 
 def load_context(kind, options, reader, realm_path):
-    from icost_realm import capture
+    from icost_realm import capture, _raw_capture
     req = {'action': 'writeContext'}
     if kind == 'account-delete':
-        # Resolve account id first if needed, or pass after initial capture
+        if reader is _raw_capture and isinstance(getattr(options, 'account', None), str) and options.account and len(options.account) <= 512:
+            return capture({'action': 'writeContext', 'accountSelector': options.account}, reader, realm_path)
         initial = capture({'action': 'writeContext'}, reader, realm_path)
         acct = resolve_account(initial.get('data', {}).get('accounts', []), options.account)
         req['accountId'] = acct['id']

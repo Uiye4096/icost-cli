@@ -243,11 +243,14 @@ def format_debt_show(data: dict, selector: str, *, kind=None) -> dict:
 # --------------------------------------------------------------------- context
 
 def load_context(kind, options, reader, realm_path):
-    from icost_realm import capture
+    from icost_realm import capture, _raw_capture
     req = {'action': 'writeContext'}
     if kind != 'debt-create':
-        initial = capture({'action': 'writeContext'}, reader, realm_path)
         expected_kind = 'borrow' if kind in ('debt-borrow', 'debt-repay') else 'lend'
+        if reader is _raw_capture and isinstance(getattr(options, 'debt_account', None), str) and options.debt_account and len(options.debt_account) <= 512:
+            return capture({'action': 'writeContext', 'accountSelector': options.debt_account,
+                            'accountKind': expected_kind}, reader, realm_path)
+        initial = capture({'action': 'writeContext'}, reader, realm_path)
         debt_acct = resolve_debt_account(initial.get('data', {}).get('accounts', []),
                                          options.debt_account, kind=expected_kind)
         req['accountId'] = debt_acct['id']

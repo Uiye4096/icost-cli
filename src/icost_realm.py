@@ -33,6 +33,7 @@ import datetime as dt
 from decimal import Decimal, InvalidOperation, localcontext
 import fcntl
 import hashlib
+import importlib
 import json
 import math
 import os
@@ -811,19 +812,35 @@ def _validate_existing_amount(value, currency):
 
 # --------------------------------------------------------------------------- projections
 
+def _ctx_index(ctx, cache_key, list_key):
+    idx = ctx.get(cache_key)
+    items = ctx.get(list_key)
+    if not isinstance(items, list):
+        return {}
+    if isinstance(idx, dict) and idx.get('_len') == len(items):
+        return idx
+    built = {item.get('id'): item for item in items if isinstance(item, dict) and 'id' in item}
+    built['_len'] = len(items)
+    ctx[cache_key] = built
+    return built
+
+
 def _book_name(ctx, book_id):
     if is_default_book_id(book_id):
-        b = next((b for b in ctx.get('books', []) if is_default_book(b)), None)
+        b = _ctx_index(ctx, '_idx_books', 'books').get('default')
+        if b is None:
+            b = next((x for x in ctx.get('books', []) if is_default_book(x)), None)
         return b.get('title') if b else synthetic_default_book()['title']
-    return next((b.get('title') for b in ctx.get('books', []) if b.get('id') == book_id), None)
+    b = _ctx_index(ctx, '_idx_books', 'books').get(book_id)
+    return b.get('title') if b else None
 
 
 def _category_of(ctx, category_id):
-    return next((c for c in ctx.get('categories', []) if c.get('id') == category_id), None)
+    return _ctx_index(ctx, '_idx_categories', 'categories').get(category_id)
 
 
 def _account_of(ctx, account_id):
-    return next((a for a in ctx.get('accounts', []) if a.get('id') == account_id), None)
+    return _ctx_index(ctx, '_idx_accounts', 'accounts').get(account_id)
 
 
 def project_record(rec, ctx):
@@ -983,6 +1000,16 @@ def _account_context(reader, realm_path: Path, selector: str | None = None, now_
             raise IcostError('NOT_FOUND', 'Account no longer exists in the fresh snapshot')
         return second
 
+    if reader is _raw_capture and isinstance(selector, str) and selector and len(selector) <= 512:
+        request = {'action': 'writeContext', 'accountSelector': selector}
+        if now_epoch is not None:
+            request['nowEpochMs'] = now_epoch
+        single = capture(request, reader, realm_path)
+        account = _resolve_account(single['data'].get('accounts', []), selector)
+        if not single['data'].get('account') or single['data']['account'].get('id') != account['id']:
+            raise IcostError('NOT_FOUND', 'Account no longer exists in the fresh snapshot')
+        return single
+
     first = capture({'action': 'writeContext'}, reader, realm_path)
     account = _resolve_account(first['data'].get('accounts', []), selector)
     second = by_id(account['id'])
@@ -995,15 +1022,97 @@ def _account_context(reader, realm_path: Path, selector: str | None = None, now_
 
 # --------------------------------------------------------------------------- backup
 
-def _scan_tree(root: Path):
+_CLONEFILE_FN = None
+_CLONEFILE_PROBED = False
+_CLONE_NOFOLLOW = 0x0001
+_CRITICAL_BACKUP_PREFIXES = ('Library/Application Support/', 'CloudKit/')
+
+
+def _get_clonefile():
+    global _CLONEFILE_FN, _CLONEFILE_PROBED
+    if not _CLONEFILE_PROBED:
+        _CLONEFILE_PROBED = True
+        if os.uname().sysname == 'Darwin':
+            try:
+                import ctypes
+                libc = ctypes.CDLL('/usr/lib/libSystem.B.dylib', use_errno=True)
+                fn = libc.clonefile
+                fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32]
+                fn.restype = ctypes.c_int
+                _CLONEFILE_FN = fn
+            except (OSError, AttributeError):
+                _CLONEFILE_FN = None
+    return _CLONEFILE_FN
+
+
+def _try_clone_tree(src: Path, dst: Path) -> bool:
+    """Attempt an APFS CoW directory clone on macOS; return True on success."""
+    fn = _get_clonefile()
+    if fn is None:
+        return False
+    try:
+        rc = fn(os.fsencode(src), os.fsencode(dst), _CLONE_NOFOLLOW)
+    except OSError:
+        return False
+    if rc == 0:
+        return True
+    if dst.exists() or dst.is_symlink():
+        try:
+            shutil.rmtree(dst)
+        except OSError:
+            pass
+    return False
+
+
+def _is_critical_relpath(relpath: str) -> bool:
+    return relpath.startswith(_CRITICAL_BACKUP_PREFIXES)
+
+
+def _scan_tree_with_sigs(root: Path, *, hash_all: bool = True, hash_critical_only: bool = False):
+    """Walk `root` via os.scandir (no symlink traversal) and collect manifest entries.
+
+    When `hash_all` is True, computes SHA-256 for every regular file.
+    When `hash_all` is False and `hash_critical_only` is True, hashes critical
+    persistence subtrees (Application Support, CloudKit) and records stat signatures
+    for all other regular files so drift detection stays exact without redundant reads.
+    """
     entries = []
-    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
-        dirnames.sort()
-        filenames.sort()
-        for name in dirnames + filenames:
-            full = Path(dirpath) / name
-            entries.append(_entry_for(full, root))
+    sigs = {}
+    root_str = str(root)
+    stack = [(root_str, '')]
+    while stack:
+        cur, rel_prefix = stack.pop()
+        with os.scandir(cur) as iterator:
+            for de in iterator:
+                rel = de.name if not rel_prefix else f'{rel_prefix}/{de.name}'
+                st = de.stat(follow_symlinks=False)
+                mode = st.st_mode
+                entry = {'relpath': rel, 'mode': stat.S_IMODE(mode), 'mtime_ns': st.st_mtime_ns}
+                if stat.S_ISLNK(mode):
+                    entry['type'] = 'link'
+                    entry['target'] = os.readlink(de.path)
+                elif stat.S_ISDIR(mode):
+                    entry['type'] = 'dir'
+                    stack.append((de.path, rel))
+                elif stat.S_ISFIFO(mode):
+                    entry['type'] = 'fifo'
+                elif stat.S_ISREG(mode):
+                    entry['type'] = 'file'
+                    entry['size'] = st.st_size
+                    entry['nlink'] = st.st_nlink
+                    sigs[rel] = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, mode, st.st_nlink)
+                    if hash_all or (hash_critical_only and _is_critical_relpath(rel)):
+                        with open(de.path, 'rb') as stream:
+                            entry['sha256'] = hashlib.file_digest(stream, 'sha256').hexdigest()
+                else:
+                    entry['type'] = 'other'
+                entries.append(entry)
     entries.sort(key=lambda e: e['relpath'])
+    return entries, sigs
+
+
+def _scan_tree(root: Path):
+    entries, _ = _scan_tree_with_sigs(root, hash_all=True)
     return entries
 
 
@@ -1074,8 +1183,10 @@ def _copy_tree(src: Path, dst: Path):
     return skipped
 
 
-def _restore_metadata(dst: Path, entries):
+def _restore_metadata(dst: Path, entries, *, dirs_only: bool = False):
     for entry in sorted(entries, key=lambda e: e['relpath'].count('/'), reverse=True):
+        if dirs_only and entry['type'] != 'dir':
+            continue
         full = dst / entry['relpath']
         if entry['type'] in ('dir', 'file', 'fifo'):
             try:
@@ -1109,6 +1220,27 @@ def _compare_entries(expected, actual):
             'changedCount': len(changed)}
 
 
+def _compare_clone_verify(before_meta, copied_full):
+    """Verify every copied entry matches pre-clone metadata and critical SHA-256 digests."""
+    a = {e['relpath']: e for e in before_meta}
+    b = {e['relpath']: e for e in copied_full}
+    added = sorted(set(b) - set(a))
+    removed = sorted(set(a) - set(b))
+    changed = []
+    for key in sorted(set(a) & set(b)):
+        ea = a[key]
+        eb = b[key]
+        if ea['type'] == 'file' and 'sha256' not in ea:
+            eb_cmp = {k: v for k, v in eb.items() if k != 'sha256'}
+            if ea != eb_cmp:
+                changed.append(key)
+        elif ea != eb:
+            changed.append(key)
+    return {'equal': not (added or removed or changed), 'added': added[:20], 'removed': removed[:20],
+            'changed': changed[:20], 'addedCount': len(added), 'removedCount': len(removed),
+            'changedCount': len(changed)}
+
+
 def backup_realm_data(realm_path: Path, directory: Path, kind: str):
     """Full copy of the iCost container Data directory with a per-file SHA-256 manifest."""
     src = data_directory(realm_path)
@@ -1127,13 +1259,32 @@ def backup_realm_data(realm_path: Path, directory: Path, kind: str):
     base.mkdir(mode=0o700)
     dest = base / 'Data'
     manifest_path = base / 'manifest.json'
-    before = _scan_tree(src)
-    skipped = _copy_tree(src, dest)
-    _restore_metadata(dest, before)
-    after = _scan_tree(src)
-    copied = _scan_tree(dest)
-    src_drift = _compare_entries(before, after)
-    verify = _compare_entries(before, copied)
+    before_meta, before_sigs = _scan_tree_with_sigs(src, hash_all=False, hash_critical_only=True)
+    cloned = _try_clone_tree(src, dest)
+    if cloned:
+        skipped = []
+        _restore_metadata(dest, before_meta, dirs_only=True)
+    else:
+        before_full, _ = _scan_tree_with_sigs(src, hash_all=True)
+        skipped = _copy_tree(src, dest)
+        _restore_metadata(dest, before_full)
+    after_meta, after_sigs = _scan_tree_with_sigs(src, hash_all=False, hash_critical_only=True)
+    copied, _ = _scan_tree_with_sigs(dest, hash_all=True)
+    if cloned:
+        src_drift = _compare_entries(before_meta, after_meta)
+        if src_drift['equal'] and before_sigs != after_sigs:
+            diff_keys = sorted(k for k in set(before_sigs) | set(after_sigs)
+                               if before_sigs.get(k) != after_sigs.get(k))
+            src_drift = {'equal': False, 'added': [], 'removed': [], 'changed': diff_keys[:20],
+                         'addedCount': 0, 'removedCount': 0, 'changedCount': len(diff_keys)}
+        verify = _compare_clone_verify(before_meta, copied)
+        manifest_entries = copied
+    else:
+        after_full, _ = _scan_tree_with_sigs(src, hash_all=True)
+        src_drift = _compare_entries(before_full, after_full)
+        verify = _compare_entries(before_full, copied)
+        manifest_entries = before_full
+    total_data_bytes = sum(e['size'] for e in manifest_entries if e['type'] == 'file')
     manifest = {
         'createdAt': dt.datetime.now(dt.timezone.utc).isoformat(),
         'kind': kind,
@@ -1141,17 +1292,19 @@ def backup_realm_data(realm_path: Path, directory: Path, kind: str):
         'src': str(src),
         'sourcePath': str(src),
         'backupDataPath': str(dest),
-        'entryCount': len(before),
-        'fileCount': sum(1 for e in before if e['type'] == 'file'),
-        'fifoCount': sum(1 for e in before if e['type'] == 'fifo'),
-        'linkCount': sum(1 for e in before if e['type'] == 'link'),
+        'cloneMethod': 'apfs-clonefile' if cloned else 'stream-copy',
+        'totalDataBytes': total_data_bytes,
+        'entryCount': len(manifest_entries),
+        'fileCount': sum(1 for e in manifest_entries if e['type'] == 'file'),
+        'fifoCount': sum(1 for e in manifest_entries if e['type'] == 'fifo'),
+        'linkCount': sum(1 for e in manifest_entries if e['type'] == 'link'),
         'skippedOther': skipped,
         'srcDriftDuringBackup': src_drift,
         'backupVsManifest': verify,
-        'entries': before,
+        'entries': manifest_entries,
     }
     with manifest_path.open('w', encoding='utf-8') as stream:
-        json.dump(manifest, stream, indent=1, sort_keys=True, ensure_ascii=False)
+        json.dump(manifest, stream, separators=(',', ':'), sort_keys=True, ensure_ascii=False)
     os.chmod(manifest_path, 0o600)
     if not src_drift['equal']:
         raise IcostError('SOURCE_CHANGED', 'iCost Data changed while the backup was being copied; quit iCost and retry')
@@ -2163,28 +2316,58 @@ def _verify_readback(plan, rb_resp):
 
 # --------------------------------------------------------------------------- execution
 
+_KIND_TO_MODULE = {
+    'tag-create': 'icost_tags', 'tag-rename': 'icost_tags', 'tag-set-color': 'icost_tags',
+    'tag-archive': 'icost_tags', 'tag-unarchive': 'icost_tags', 'tag-move-group': 'icost_tags',
+    'tag-reorder': 'icost_tags', 'tag-delete': 'icost_tags',
+    'tag-group-create': 'icost_tags', 'tag-group-rename': 'icost_tags',
+    'tag-group-archive': 'icost_tags', 'tag-group-unarchive': 'icost_tags',
+    'tag-group-reorder': 'icost_tags', 'tag-group-delete': 'icost_tags',
+    'category-create': 'icost_categories', 'category-edit': 'icost_categories',
+    'category-batch-icon': 'icost_categories', 'category-reorder': 'icost_categories',
+    'category-delete': 'icost_categories', 'category-archive': 'icost_categories',
+    'category-unarchive': 'icost_categories',
+    'account-create': 'icost_accounts', 'account-set-logo': 'icost_accounts',
+    'account-move-group': 'icost_accounts', 'account-reorder': 'icost_accounts',
+    'account-archive': 'icost_accounts', 'account-unarchive': 'icost_accounts',
+    'account-delete': 'icost_accounts',
+    'saving-create': 'icost_saving', 'saving-deposit': 'icost_saving',
+    'saving-withdraw': 'icost_saving', 'saving-archive': 'icost_saving',
+    'saving-unarchive': 'icost_saving', 'saving-delete': 'icost_saving',
+    'debt-create': 'icost_debt', 'debt-borrow': 'icost_debt', 'debt-lend': 'icost_debt',
+    'debt-repay': 'icost_debt', 'debt-collect': 'icost_debt',
+    'reimburse-create': 'icost_reimburse', 'reimburse-settle': 'icost_reimburse',
+    'reimburse-delete': 'icost_reimburse',
+    'transfer-edit': 'icost_transfer', 'transfer-delete': 'icost_transfer',
+    'refund-create': 'icost_refund_fee', 'refund-delete': 'icost_refund_fee',
+    'fee-set': 'icost_refund_fee', 'fee-delete': 'icost_refund_fee',
+    'budget-set': 'icost_budget', 'budget-delete': 'icost_budget',
+    'book-create': 'icost_books', 'book-rename': 'icost_books',
+    'book-archive': 'icost_books', 'book-unarchive': 'icost_books',
+    'batch-rollback': 'icost_batch', 'batch-edit': 'icost_batch',
+    'combination-create': 'icost_combination', 'combination-delete': 'icost_combination',
+    'recurring-create': 'icost_regular', 'recurring-edit': 'icost_regular',
+    'recurring-pause': 'icost_regular', 'recurring-resume': 'icost_regular',
+    'recurring-archive': 'icost_regular', 'recurring-unarchive': 'icost_regular',
+    'recurring-delete': 'icost_regular',
+    'installment-create': 'icost_installment', 'installment-edit': 'icost_installment',
+    'installment-archive': 'icost_installment', 'installment-unarchive': 'icost_installment',
+    'installment-delete': 'icost_installment',
+    'template-create': 'icost_template', 'template-edit': 'icost_template',
+    'template-delete': 'icost_template',
+}
+_LOADED_MANAGEMENT_MODULES = {}
+
+
 def _management_module(kind):
-    import icost_accounts
-    import icost_batch
-    import icost_books
-    import icost_budget
-    import icost_categories
-    import icost_combination
-    import icost_debt
-    import icost_installment
-    import icost_refund_fee
-    import icost_regular
-    import icost_reimburse
-    import icost_saving
-    import icost_tags
-    import icost_template
-    import icost_transfer
-    for module in (icost_tags, icost_categories, icost_accounts, icost_saving, icost_debt,
-                   icost_reimburse, icost_transfer, icost_refund_fee, icost_budget, icost_books, icost_batch,
-                   icost_combination, icost_regular, icost_installment, icost_template):
-        if kind in getattr(module, 'KINDS', ()):
-            return module
-    return None
+    mod_name = _KIND_TO_MODULE.get(kind)
+    if mod_name is None:
+        return None
+    module = _LOADED_MANAGEMENT_MODULES.get(mod_name)
+    if module is None:
+        module = importlib.import_module(mod_name)
+        _LOADED_MANAGEMENT_MODULES[mod_name] = module
+    return module
 
 
 def build_plan(kind, options, ctx):

@@ -2,11 +2,9 @@
 from __future__ import annotations
 
 import datetime as dt
-import hashlib
 import json
 import os
 from pathlib import Path
-import plistlib
 import re
 import shutil
 import subprocess
@@ -20,6 +18,8 @@ SUPPORTED_APP_SERIES = '4.7.x, 4.8.x'
 SUPPORTED_SCHEMAS = (25101000101, 26081900101)  # iCost 4.7.x and 4.8.x share fileFormat 23
 SUPPORTED_SCHEMA = SUPPORTED_SCHEMAS[-1]
 ALLOW_UNTESTED_APP_ENV = 'ICOST_ALLOW_UNTESTED_APP_VERSION'
+READER_ENGINE_ENV = 'ICOST_READER_ENGINE'
+NATIVE_READER_PATH = ROOT / 'bin' / 'icost-realm-writer'
 ISSUES_URL = 'https://github.com/Uiye4096/icost-cli/issues'
 UPDATE_COMMAND = 'icost update'
 HOMEBREW_UPGRADE_COMMAND = 'brew upgrade Uiye4096/tap/icost-cli'
@@ -41,6 +41,7 @@ class IcostError(Exception):
 
 
 def digest(path: Path) -> str:
+    import hashlib
     with path.open('rb') as stream:
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
@@ -64,6 +65,7 @@ def untested_app_version_allowed() -> bool:
 
 
 def app_version(info_path: Path = APP_INFO, *, for_write: bool = False) -> str:
+    import plistlib
     try:
         with info_path.open('rb') as stream:
             version = plistlib.load(stream)['CFBundleShortVersionString']
@@ -95,14 +97,40 @@ def version_warnings(version: str, *, for_write: bool = False) -> list[str]:
             + ISSUE_FEEDBACK_GUIDANCE]
 
 
+def _native_reader_path() -> Path | None:
+    override = os.environ.get('ICOST_REALM_WRITER', '').strip()
+    candidate = Path(override) if override else NATIVE_READER_PATH
+    if candidate.is_file() and os.access(candidate, os.X_OK):
+        return candidate
+    return None
+
+
+def _reader_command(copy: Path) -> tuple[list[str], bool]:
+    """Select native Realm Core 13.22.0 reader when available, else Node helper.
+
+    Returns (argv, using_native).
+    """
+    engine = os.environ.get(READER_ENGINE_ENV, 'auto').strip().lower()
+    if engine not in ('', 'auto', 'native', 'node'):
+        raise IcostError('INVALID_ARGUMENTS', f'{READER_ENGINE_ENV} must be auto, native, or node')
+    if engine != 'node':
+        native = _native_reader_path()
+        if native is not None:
+            return [str(native), 'query', str(copy)], True
+        if engine == 'native':
+            raise IcostError('WRITER_UNAVAILABLE',
+                             f'Native Realm reader is missing: {NATIVE_READER_PATH}; build it with scripts/build_realm_writer.sh')
+    node = shutil.which('node')
+    if not node:
+        raise IcostError('NODE_UNAVAILABLE', 'Node.js is required; install project dependencies first')
+    return [node, str(ROOT / 'src' / 'realm-reader.cjs'), str(copy)], False
+
+
 def capture(request: dict, *, source: Path = LIVE_REALM,
             info_path: Path = APP_INFO, for_write: bool = False) -> dict:
     version = app_version(info_path, for_write=for_write)
     if source.is_symlink() or not source.is_file():
         raise IcostError('REALM_UNAVAILABLE', 'Live Realm is missing or is a symbolic link')
-    node = shutil.which('node')
-    if not node:
-        raise IcostError('NODE_UNAVAILABLE', 'Node.js is required; install project dependencies first')
     captured_at = dt.datetime.now(dt.timezone.utc).isoformat()
     before = digest(source)
     with tempfile.TemporaryDirectory(prefix='icost-cli-') as directory:
@@ -112,19 +140,34 @@ def capture(request: dict, *, source: Path = LIVE_REALM,
         os.chmod(copy, 0o600)
         if before != digest(source) or before != digest(copy):
             raise IcostError('SNAPSHOT_CHANGED', 'Source changed during capture; no automatic retry')
+        command, using_native = _reader_command(copy)
+        payload_text = json.dumps(request)
         try:
             result = subprocess.run(
-                [node, str(ROOT / 'src' / 'realm-reader.cjs'), str(copy)],
-                input=json.dumps(request), capture_output=True, text=True, timeout=60,
+                command, input=payload_text, capture_output=True, text=True, timeout=60,
             )
         except subprocess.TimeoutExpired as error:
             raise IcostError('READER_TIMEOUT', 'Temporary-copy reader timed out') from error
+        # Graceful fallback if an older prebuilt binary lacks `query` or a synthetic copy is non-format-23.
+        if using_native and result.returncode in (1, 2) and os.environ.get(READER_ENGINE_ENV, 'auto').strip().lower() in ('', 'auto'):
+            combined = (result.stdout or '') + (result.stderr or '')
+            if 'unknown command: query' in combined or 'unsupported Realm file format' in combined:
+                node = shutil.which('node')
+                if not node:
+                    raise IcostError('NODE_UNAVAILABLE', 'Node.js is required; install project dependencies first')
+                try:
+                    result = subprocess.run(
+                        [node, str(ROOT / 'src' / 'realm-reader.cjs'), str(copy)],
+                        input=payload_text, capture_output=True, text=True, timeout=60,
+                    )
+                except subprocess.TimeoutExpired as error:
+                    raise IcostError('READER_TIMEOUT', 'Temporary-copy reader timed out') from error
         if result.returncode:
             try:
                 failure = json.loads(result.stderr)
                 code, message = failure['code'], failure['message']
             except (ValueError, KeyError, TypeError):
-                code, message = 'READER_FAILED', result.stderr.strip()[:600]
+                code, message = 'READER_FAILED', (result.stderr or result.stdout).strip()[:600]
             raise IcostError(code, message)
         try:
             response = json.loads(result.stdout)

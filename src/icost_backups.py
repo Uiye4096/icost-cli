@@ -15,12 +15,16 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
+import tempfile
 
 from icost_reader import IcostError
 from icost_requests import canonical
 
 BACKUP_DIR_ENV = 'ICOST_BACKUP_DIR'
 BACKUP_SUBDIR = 'backups'
+INDEX_CACHE_FILENAME = 'backups-index.json'
+INDEX_CACHE_VERSION = 1
 SNAPSHOT_NAME_RE = re.compile(r'^realm-\d{8}-\d{6}-')
 OLDER_THAN_RE = re.compile(r'^(\d+)d$')
 CLEANUP_COUNT_THRESHOLD = 5
@@ -140,23 +144,164 @@ def tree_size(root: Path) -> int:
     return total
 
 
-def _snapshot_entry(root: Path, root_real: Path, candidate: Path) -> dict | None:
-    """Validate one direct child against the strict whitelist."""
-    if not SNAPSHOT_NAME_RE.match(candidate.name):
+def _manifest_verified_size(candidate: Path, manifest: dict, manifest_size: int) -> int | None:
+    """Compute exact snapshot size from a verified manifest without recursive tree walks.
+
+    Only used when `manifest.json` records `backupVsManifest.equal == True` (all files
+    inside `Data` were SHA-256 verified at backup time) and the snapshot directory
+    contains no extra entries besides `Data` and `manifest.json`.
+    """
+    raw = manifest.get('raw')
+    if not isinstance(raw, dict):
+        return None
+    verify = raw.get('backupVsManifest')
+    entries = raw.get('entries')
+    if not (isinstance(verify, dict) and verify.get('equal') is True and isinstance(entries, list)):
         return None
     try:
-        if candidate.is_symlink() or not candidate.is_dir():
-            return None
-        real = candidate.resolve(strict=True)
+        top_names = {entry.name for entry in os.scandir(candidate)}
     except OSError:
         return None
-    if real == root_real or real.parent != root_real:
+    if not top_names.issubset({'Data', 'manifest.json'}):
         return None
+    if 'Data' in top_names and (candidate / 'Data').is_symlink():
+        return None
+    total_data = raw.get('totalDataBytes')
+    if isinstance(total_data, int) and not isinstance(total_data, bool) and total_data >= 0:
+        return total_data + manifest_size
+    total = manifest_size
+    for item in entries:
+        if not isinstance(item, dict):
+            return None
+        if item.get('type') == 'file':
+            size = item.get('size')
+            if isinstance(size, bool) or not isinstance(size, int) or size < 0:
+                return None
+            total += size
+    return total
+
+
+def _snapshot_stat_sig(candidate: Path) -> tuple[int, int, int, int, int, int, int] | None:
+    """Return a cheap stat signature for (snapshot_dir, manifest.json, Data_dir)."""
+    try:
+        dir_st = os.lstat(candidate)
+        if not stat.S_ISDIR(dir_st.st_mode):
+            return None
+        man_path = candidate / 'manifest.json'
+        man_st = os.lstat(man_path)
+        if not stat.S_ISREG(man_st.st_mode):
+            return None
+        data_path = candidate / 'Data'
+        try:
+            data_st = os.lstat(data_path)
+            data_ino = data_st.st_ino
+            data_mtime = data_st.st_mtime_ns
+        except OSError:
+            data_ino = 0
+            data_mtime = 0
+        return (dir_st.st_ino, dir_st.st_mtime_ns,
+                man_st.st_ino, man_st.st_size, man_st.st_mtime_ns,
+                data_ino, data_mtime)
+    except OSError:
+        return None
+
+
+def _index_cache_path(directory: Path | str | None = None) -> Path:
+    base = Path(directory) if directory is not None else _default_state_directory()
+    return base / INDEX_CACHE_FILENAME
+
+
+def _load_index_cache(cache_path: Path, root_key: str) -> dict[str, dict]:
+    try:
+        if cache_path.is_symlink() or not cache_path.is_file():
+            return {}
+        payload = json.loads(cache_path.read_text(encoding='utf-8'))
+        if not isinstance(payload, dict) or payload.get('version') != INDEX_CACHE_VERSION:
+            return {}
+        roots = payload.get('roots')
+        if not isinstance(roots, dict):
+            return {}
+        bucket = roots.get(root_key)
+        return bucket if isinstance(bucket, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_index_cache(cache_path: Path, root_key: str, entries: dict[str, dict]) -> None:
+    try:
+        if not cache_path.parent.is_dir() or cache_path.parent.is_symlink() or cache_path.is_symlink():
+            return
+        existing = {}
+        if cache_path.is_file():
+            try:
+                old = json.loads(cache_path.read_text(encoding='utf-8'))
+                if isinstance(old, dict) and old.get('version') == INDEX_CACHE_VERSION and isinstance(old.get('roots'), dict):
+                    existing = old['roots']
+            except Exception:
+                existing = {}
+        existing[root_key] = entries
+        payload = {'version': INDEX_CACHE_VERSION, 'roots': existing}
+        fd, tmp_name = tempfile.mkstemp(prefix='.backups-index.', suffix='.tmp', dir=str(cache_path.parent))
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as stream:
+                json.dump(payload, stream, ensure_ascii=False, separators=(',', ':'))
+            os.chmod(tmp_name, 0o600)
+            os.replace(tmp_name, cache_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+    except Exception:
+        pass
+
+
+def _snapshot_entry(root: Path, root_real: Path, candidate: Path,
+                    cached_bucket: dict[str, dict] | None = None) -> tuple[dict | None, dict | None, bool]:
+    """Validate one direct child against the strict whitelist.
+
+    Returns (snapshot_item, cache_record, cache_hit).
+    """
+    if not SNAPSHOT_NAME_RE.match(candidate.name):
+        return None, None, False
+    sig = _snapshot_stat_sig(candidate)
+    if sig is None:
+        return None, None, False
+    if cached_bucket is not None:
+        cached = cached_bucket.get(candidate.name)
+        if isinstance(cached, dict) and cached.get('sig') == list(sig):
+            created_parsed = _parse_timestamp(cached.get('createdAt'))
+            size_bytes = cached.get('sizeBytes')
+            if (created_parsed is not None
+                    and isinstance(cached.get('operation'), str)
+                    and isinstance(cached.get('sourcePath'), str)
+                    and isinstance(size_bytes, int) and not isinstance(size_bytes, bool)):
+                item = {
+                    'id': candidate.name,
+                    'name': candidate.name,
+                    'createdAt': cached['createdAt'],
+                    'operation': cached['operation'],
+                    'sourcePath': cached['sourcePath'],
+                    'sizeBytes': size_bytes,
+                    'sizeHuman': human_size(size_bytes),
+                    'path': str(candidate),
+                    '_createdAtParsed': created_parsed,
+                    '_path': candidate,
+                }
+                return item, cached, True
+    try:
+        real = candidate.resolve(strict=True)
+    except OSError:
+        return None, None, False
+    if real == root_real or real.parent != root_real:
+        return None, None, False
     manifest = read_manifest(candidate)
     if manifest is None:
-        return None
-    size_bytes = tree_size(candidate)
-    return {
+        return None, None, False
+    size_bytes = _manifest_verified_size(candidate, manifest, sig[3])
+    if size_bytes is None:
+        size_bytes = tree_size(candidate)
+    item = {
         'id': candidate.name,
         'name': candidate.name,
         'createdAt': manifest['createdAt'],
@@ -168,6 +313,14 @@ def _snapshot_entry(root: Path, root_real: Path, candidate: Path) -> dict | None
         '_createdAtParsed': manifest['createdAtParsed'],
         '_path': candidate,
     }
+    cache_rec = {
+        'sig': list(sig),
+        'createdAt': manifest['createdAt'],
+        'operation': manifest['operation'],
+        'sourcePath': manifest['sourcePath'],
+        'sizeBytes': size_bytes,
+    }
+    return item, cache_rec, False
 
 
 def scan_backups(directory: Path | str | None = None) -> tuple[Path, list[dict]]:
@@ -181,12 +334,23 @@ def scan_backups(directory: Path | str | None = None) -> tuple[Path, list[dict]]
         children = list(os.scandir(root))
     except OSError:
         return root_abs, []
+    cache_path = _index_cache_path(directory)
+    root_key = str(root_real)
+    cached_bucket = _load_index_cache(cache_path, root_key)
+    new_bucket: dict[str, dict] = {}
+    dirty = False
     snapshots = []
     for entry in children:
         candidate = root_abs / entry.name
-        item = _snapshot_entry(root_abs, root_real, candidate)
+        item, cache_rec, hit = _snapshot_entry(root_abs, root_real, candidate, cached_bucket)
         if item is not None:
             snapshots.append(item)
+            if cache_rec is not None:
+                new_bucket[entry.name] = cache_rec
+            if not hit:
+                dirty = True
+    if dirty or len(new_bucket) != len(cached_bucket):
+        _save_index_cache(cache_path, root_key, new_bucket)
     snapshots.sort(key=lambda item: (item['_createdAtParsed'], item['name']), reverse=True)
     return root_abs, snapshots
 

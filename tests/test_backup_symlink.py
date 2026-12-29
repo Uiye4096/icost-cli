@@ -125,7 +125,9 @@ class BackupSymlinkModeTests(unittest.TestCase):
         self.assertEqual(icost_realm._scan_tree(self.data), self.source_entries)
 
     def test_unrestored_symlink_mode_still_fails_manifest_verification(self):
-        with patch('icost_realm.os.lchmod', create=True) as lchmod:
+        # Exercise the stream-copy path where os.lchmod restores symlink modes under umask 022.
+        with patch.object(icost_realm, '_try_clone_tree', return_value=False), \
+             patch('icost_realm.os.lchmod', create=True) as lchmod:
             with self.assertRaises(IcostError) as raised:
                 icost_realm.backup_realm_data(self.realm, self.state, 'unit-symlink-broken')
 

@@ -44,13 +44,19 @@
 
 #include <realm.h>
 #include <realm/group.hpp>
+#include <realm/mixed.hpp>
 #include <realm/table.hpp>
+#include <realm/object-store/object_schema.hpp>
 #include <realm/object-store/object_store.hpp>
+#include <realm/object-store/property.hpp>
+#include <realm/object-store/schema.hpp>
 #include <realm/object-store/shared_realm.hpp>
 
 #include <CommonCrypto/CommonDigest.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -61,9 +67,12 @@
 #include <iomanip>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <fcntl.h>
@@ -3064,6 +3073,8 @@ int cmd_create_asset(const WriteArgs& a)
 
 #endif
 
+#include "realm_reader.hpp"
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -3071,9 +3082,9 @@ int main(int argc, char** argv)
     try {
         if (argc < 3) {
 #ifdef ICost_WRITER_ENABLE_CREATE_ASSET
-            die("INVALID_ARGUMENT", "usage: icost-realm-writer <info|dump|update|create-balance-anchor|tx|create-asset> ...");
+            die("INVALID_ARGUMENT", "usage: icost-realm-writer <info|dump|query|update|create-balance-anchor|tx|create-asset> ...");
 #else
-            die("INVALID_ARGUMENT", "usage: icost-realm-writer <info|dump|update|create-balance-anchor|tx> ...");
+            die("INVALID_ARGUMENT", "usage: icost-realm-writer <info|dump|query|update|create-balance-anchor|tx> ...");
 #endif
         }
         std::string cmd = argv[1];
@@ -3081,6 +3092,10 @@ int main(int argc, char** argv)
         if (cmd == "dump") {
             if (argc != 4) die("INVALID_ARGUMENT", "dump requires <realm_path> <out_json>");
             return cmd_dump(argv[2], argv[3]);
+        }
+        if (cmd == "query") {
+            if (argc != 3) die("INVALID_ARGUMENT", "query requires <snapshot_realm_path>");
+            return reader_impl::run_query_command(argv[2]);
         }
         if (cmd == "update") {
             WriteArgs a = parse_write_args(argc, argv);

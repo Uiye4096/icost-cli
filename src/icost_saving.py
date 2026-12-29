@@ -368,9 +368,11 @@ def format_saving_show(data: dict, selector: str) -> dict:
 # --------------------------------------------------------------------- context
 
 def load_context(kind, options, reader, realm_path):
-    from icost_realm import capture
+    from icost_realm import capture, _raw_capture
     req = {'action': 'writeContext'}
     if kind != 'saving-create':
+        if reader is _raw_capture and isinstance(getattr(options, 'saving', None), str) and options.saving and len(options.saving) <= 512:
+            return capture({'action': 'writeContext', 'savingSelector': options.saving}, reader, realm_path)
         initial = capture({'action': 'writeContext'}, reader, realm_path)
         plan_row = resolve_saving(initial.get('data', {}).get('savings', []), options.saving)
         req['savingId'] = plan_row['id']

@@ -4,25 +4,51 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-import datetime as dt
-import fcntl
 import json
 import os
 from pathlib import Path
-import sqlite3
-import stat
-import subprocess
 import sys
 
 from icost_reader import (IcostError, capture, capture_for_write, ALLOW_UNTESTED_APP_ENV,
                           ISSUES_URL, ISSUE_FEEDBACK_GUIDANCE, SUPPORTED_APP_SERIES,
                           SUPPORTED_SCHEMA, SUPPORTED_SCHEMAS, SUPPORTED_SCHEMA_TEXT)
-from icost_currencies import CURRENCY_DIGITS, currency_code, currency_items
 
-from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, request_id, amount_text, date_epoch,
-                            resolve, resolve_book_ref, is_default_book, active_books, active_categories,
-                            canonical, validate_write_options, marker, prepare, matching_record,
-                            foreground_env)
+_LAZY_REQUEST_EXPORTS = frozenset({
+    'TEST_ID', 'TEST_NAME', 'TIMEZONE', 'request_id', 'amount_text', 'date_epoch',
+    'resolve', 'resolve_book_ref', 'is_default_book', 'active_books', 'active_categories',
+    'canonical', 'validate_write_options', 'marker', 'prepare', 'matching_record',
+    'foreground_env',
+})
+_LAZY_CURRENCY_EXPORTS = frozenset({'CURRENCY_DIGITS', 'currency_code', 'currency_items'})
+
+
+def __getattr__(name):
+    if name in _LAZY_REQUEST_EXPORTS:
+        import icost_requests
+        value = getattr(icost_requests, name)
+        globals()[name] = value
+        return value
+    if name in _LAZY_CURRENCY_EXPORTS:
+        import icost_currencies
+        value = getattr(icost_currencies, name)
+        globals()[name] = value
+        return value
+    if name in ('sqlite3', 'subprocess', 'fcntl', 'stat'):
+        import importlib
+        mod = importlib.import_module(name)
+        globals()[name] = mod
+        return mod
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
+def _req():
+    import icost_requests
+    return icost_requests
+
+
+def _cur():
+    import icost_currencies
+    return icost_currencies
 
 API_VERSION = 2
 STORE_ID = 0x49434F53
@@ -30,6 +56,7 @@ STORE_COLUMNS = ('request_id', 'intent', 'status', 'updated_at', 'record_id', 'l
 
 
 def utc_now():
+    import datetime as dt
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
 
@@ -47,6 +74,7 @@ def private_state(directory):
 
 
 def validate_state_file(info):
+    import stat
     if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
         raise IcostError('UNSAFE_STATE_PATH', 'State files must be single-link regular files owned by the current user')
 
@@ -66,6 +94,8 @@ def validate_store(connection):
 
 @contextmanager
 def operation_store(directory):
+    import fcntl
+    import sqlite3
     private_state(directory)
     lock_path = directory / 'operations.lock'
     descriptor = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -111,12 +141,13 @@ def store_state(connection, identity, intent, status, record_id=None, error=None
     connection.execute('''INSERT INTO operations VALUES (?, ?, ?, ?, ?, ?)
         ON CONFLICT(request_id) DO UPDATE SET status=excluded.status,
         updated_at=excluded.updated_at, record_id=excluded.record_id, last_error=excluded.last_error''',
-        (identity, canonical(intent), status, utc_now(), record_id, error))
+        (identity, _req().canonical(intent), status, utc_now(), record_id, error))
     connection.commit()
 
 
 def show_operation(identity, directory):
-    request_id(identity)
+    import sqlite3
+    _req().request_id(identity)
     database = directory / 'operations.sqlite3'
     if directory.is_symlink() or database.is_symlink():
         raise IcostError('UNSAFE_STATE_PATH', 'Operation paths cannot be symbolic links')
@@ -138,13 +169,17 @@ def show_operation(identity, directory):
 
 
 def open_url(url, *, background=None):
+    sub = globals().get('subprocess')
+    if sub is None:
+        import subprocess as sub
+        globals()['subprocess'] = sub
     if background is None:
-        background = not foreground_env()
+        background = not _req().foreground_env()
     arguments = ['/usr/bin/open']
     if background:
         arguments.extend(['-g', '-j'])
     arguments.extend(['-b', 'com.gostraight.smallAccountBook', url])
-    subprocess.run(arguments, check=True, capture_output=True, text=True, timeout=15)
+    sub.run(arguments, check=True, capture_output=True, text=True, timeout=15)
 
 
 def read_context(options, reader):
@@ -155,16 +190,17 @@ def read_context(options, reader):
 
 
 def submit(options, reader, opener, directory, *, expected_intent=None):
-    validate_write_options(options)
+    req = _req()
+    req.validate_write_options(options)
     with operation_store(directory) as connection:
         before = read_context(options, reader)
-        intent, url = prepare(options, before['data'])
-        if expected_intent is not None and canonical(intent) != canonical(expected_intent):
+        intent, url = req.prepare(options, before['data'])
+        if expected_intent is not None and req.canonical(intent) != req.canonical(expected_intent):
             raise IcostError('IMPORT_PLAN_CHANGED', 'Resolved row intent changed after preflight; no dispatch')
         previous = connection.execute('SELECT * FROM operations WHERE request_id=?', (options.request_id,)).fetchone()
-        if previous and previous['intent'] != canonical(intent):
+        if previous and previous['intent'] != req.canonical(intent):
             raise IcostError('REQUEST_ID_INTENT_MISMATCH', 'This request ID already belongs to a different intent')
-        record = matching_record(before['data'], intent)
+        record = req.matching_record(before['data'], intent)
         if record:
             store_state(connection, options.request_id, intent, 'confirmed', record['id'])
             return {'status': 'already-recorded', 'data': {'requestId': options.request_id,
@@ -184,7 +220,7 @@ def submit(options, reader, opener, directory, *, expected_intent=None):
                     'data': {'requestId': options.request_id, 'openedUrl': None, 'dispatchAttempted': True}}
         try:
             after = read_context(options, reader)
-            record = matching_record(after['data'], intent)
+            record = req.matching_record(after['data'], intent)
         except Exception as error:
             store_state(connection, options.request_id, intent, 'unknown', error=str(error)[:500])
             return {'status': 'pending', 'code': 'READBACK_FAILED',
@@ -203,10 +239,53 @@ class Parser(argparse.ArgumentParser):
         raise IcostError('INVALID_ARGUMENTS', message)
 
 
-def parser():
+class _NullParser:
+    __slots__ = ()
+
+    def add_parser(self, *args, **kwargs):
+        return self
+
+    def add_subparsers(self, *args, **kwargs):
+        return self
+
+    def add_argument(self, *args, **kwargs):
+        return self
+
+    def add_mutually_exclusive_group(self, *args, **kwargs):
+        return self
+
+
+_NULL_PARSER = _NullParser()
+
+
+class _FilteredSubparsers:
+    __slots__ = ('_real', '_only')
+
+    def __init__(self, real, only):
+        self._real = real
+        self._only = only
+
+    def add_parser(self, name, *args, **kwargs):
+        if name == self._only:
+            return self._real.add_parser(name, *args, **kwargs)
+        return _NULL_PARSER
+
+
+ALL_TOP_COMMANDS = frozenset({
+    'doctor', 'update', 'backups', 'books', 'accounts', 'categories', 'records',
+    'currencies', 'operations', 'record', 'account', 'tags', 'tag-groups', 'tag',
+    'tag-group', 'category', 'saving', 'savings', 'debt', 'debts', 'reimburse',
+    'reconcile', 'dedupe', 'transfer', 'refund', 'fee', 'budget', 'budgets',
+    'book', 'batch', 'imports', 'combination', 'recurring', 'installment',
+    'template', 'images', 'system',
+})
+
+
+def parser(only_command=None):
     root = Parser(prog='icost', description=__doc__, epilog='--json is accepted before or after a command.')
     root.add_argument('--json', action='store_true', help='Structured output; accepted at any command level')
-    commands = root.add_subparsers(dest='command', required=True)
+    raw_commands = root.add_subparsers(dest='command', required=True)
+    commands = _FilteredSubparsers(raw_commands, only_command) if only_command is not None else raw_commands
     def add_icon_options(target):
         target.add_argument('--style', choices=('all', 'plain', 'color', 'emoji', 'preset'), default='all')
         target.add_argument('--group')
@@ -1470,7 +1549,7 @@ def execute(options, reader, opener, directory):
                                      if not t.get('archived') and not t.get('usageCount')],
             }, 'meta': meta, 'schemaVersion': response.get('schemaVersion')}
     if options.command == 'currencies':
-        return {'status': 'ok', 'data': {'items': currency_items(), 'defaultCurrency': 'CNY'},
+        return {'status': 'ok', 'data': {'items': _cur().currency_items(), 'defaultCurrency': 'CNY'},
                 'meta': {'catalogSource': 'iCost 4.7.0 supportCurrencyList', 'minorUnitsSource': 'ISO 4217 2026-09-17; legacy BGN=2', 'liveCurrencySettings': False}}
     if options.command == 'records' and options.action == 'import':
         from icost_importer import run_import
@@ -1485,7 +1564,8 @@ def execute(options, reader, opener, directory):
     if options.command == 'operations':
         return {'status': 'ok', 'data': show_operation(options.request_id, directory)}
     if options.command == 'record':
-        validate_write_options(options)
+        req = _req()
+        req.validate_write_options(options)
         if options.confirm:
             result = submit(options, write_reader, opener, directory)
             if result.get('status') in ('confirmed', 'already-recorded'):
@@ -1493,15 +1573,15 @@ def execute(options, reader, opener, directory):
                 attach_backup_summary(result, directory)
             return result
         response = read_context(options, reader)
-        intent, url = prepare(options, response['data'])
-        record = matching_record(response['data'], intent)
+        intent, url = req.prepare(options, response['data'])
+        record = req.matching_record(response['data'], intent)
         try:
             previous = show_operation(options.request_id, directory)
         except IcostError as error:
             if error.code != 'OPERATION_NOT_FOUND':
                 raise
             previous = None
-        if previous and canonical(previous['intent']) != canonical(intent):
+        if previous and req.canonical(previous['intent']) != req.canonical(intent):
             raise IcostError('REQUEST_ID_INTENT_MISMATCH', 'This request ID already belongs to a different intent')
         return {'status': 'dry-run', 'data': {'intent': intent, 'url': url,
                 'openedUrl': False, 'existingRecordId': record['id'] if record else None,
@@ -1511,7 +1591,7 @@ def execute(options, reader, opener, directory):
         response = reader({'action': 'doctor'})
         response['data']['writePolicy'] = {
             'actions': ['expense', 'income', 'transfer'], 'currency': 'CNY',
-            'defaultCurrency': 'CNY', 'supportedCurrencies': list(CURRENCY_DIGITS),
+            'defaultCurrency': 'CNY', 'supportedCurrencies': list(_cur().CURRENCY_DIGITS),
             'currencyPrecision': 'ISO-4217-exact-no-rounding', 'sameCurrencyAccountsOnly': True,
             'accountManagement': {'read': True, 'write': False, 'activeStatus': 1,
                                   'officialUrlWrite': False,
@@ -1820,10 +1900,10 @@ def execute(options, reader, opener, directory):
     if options.command == 'accounts':
         query = {'action': 'accounts', 'includeInactive': options.action == 'show' or options.all}
         if getattr(options, 'currency', None) is not None:
-            query['currency'] = currency_code(options.currency)
+            query['currency'] = _cur().currency_code(options.currency)
         response = reader(query)
         if options.action == 'show':
-            response['data'] = {'item': resolve(response['data']['items'], options.account)}
+            response['data'] = {'item': _req().resolve(response['data']['items'], options.account)}
         response.setdefault('meta', {}).update(accountActiveStatus=1, balanceVerification='unverified')
         return {'status': 'ok', **response}
     if options.command == 'books':
@@ -1832,7 +1912,7 @@ def execute(options, reader, opener, directory):
             query['includeArchived'] = True
         response = reader(query)
         if options.action == 'show':
-            response['data'] = {'item': resolve_book_ref(response['data']['items'], options.book, active_only=False)}
+            response['data'] = {'item': _req().resolve_book_ref(response['data']['items'], options.book, active_only=False)}
         return {'status': 'ok', **response}
     start = end = currency = None
     if options.command == 'records':
@@ -1841,18 +1921,26 @@ def execute(options, reader, opener, directory):
         if not getattr(options, 'all_books', False) and not getattr(options, 'book', None):
             raise IcostError('INVALID_ARGUMENTS', 'records list requires --book <name|id|default> or --all-books')
         if options.currency is not None:
-            currency = currency_code(options.currency)
+            currency = _cur().currency_code(options.currency)
         if not 1 <= options.limit <= 500 or not 0 <= options.offset <= 1000000:
             raise IcostError('INVALID_PAGE', 'limit must be 1..500 and offset 0..1000000')
-        start, end = date_epoch(options.from_date), date_epoch(options.to_date)
-        if start is not None and end is not None and start >= end:
-            raise IcostError('INVALID_DATE_RANGE', 'Expected from < to for half-open [from,to) dates')
+        if options.from_date is not None or options.to_date is not None:
+            req = _req()
+            start, end = req.date_epoch(options.from_date), req.date_epoch(options.to_date)
+            if start is not None and end is not None and start >= end:
+                raise IcostError('INVALID_DATE_RANGE', 'Expected from < to for half-open [from,to) dates')
+    single_shot_book = False
     if options.command == 'records' and getattr(options, 'all_books', False):
         request = {'action': 'records', 'allBooks': True}
         book_scope = 'all-books'
+    elif reader is capture and isinstance(options.book, str) and options.book and len(options.book) <= 512:
+        request = {'action': options.command, 'book': options.book}
+        book_scope = None
+        single_shot_book = True
     else:
+        req = _req()
         books = reader({'action': 'books'})
-        book = resolve_book_ref(active_books(books['data']['items']), options.book)
+        book = req.resolve_book_ref(req.active_books(books['data']['items']), options.book)
         request = {'action': options.command, 'bookId': book['id']}
         book_scope = book['id']
     if currency is not None:
@@ -1862,6 +1950,8 @@ def execute(options, reader, opener, directory):
                        fromEpochMs=start * 1000 if start is not None else None,
                        toEpochMs=end * 1000 if end is not None else None)
     response = reader(request)
+    if single_shot_book and isinstance(response.get('data'), dict) and 'resolvedBookId' in response['data']:
+        book_scope = response['data'].pop('resolvedBookId')
     if options.command == 'records':
         response.setdefault('meta', {})['dateTimezone'] = 'Asia/Shanghai'
         response['meta']['dateInterval'] = '[from,to)'
@@ -1893,7 +1983,12 @@ def main(argv=None, *, reader=None, opener=None, directory=None):
         delivered = True
 
     try:
-        options = parser().parse_args(arguments)
+        only_cmd = None
+        if '-h' not in arguments and '--help' not in arguments:
+            first_pos = next((arg for arg in arguments if not arg.startswith('-')), None)
+            if first_pos in ALL_TOP_COMMANDS:
+                only_cmd = first_pos
+        options = parser(only_cmd).parse_args(arguments)
         if explicit_background and explicit_foreground:
             raise IcostError('INVALID_ARGUMENTS', 'Use either --background or --foreground, not both')
         result = execute(options, capture if reader is None else reader, dispatch,
@@ -1902,7 +1997,7 @@ def main(argv=None, *, reader=None, opener=None, directory=None):
     except Exception as error:
         if isinstance(error, IcostError):
             error_code = error.code
-        elif isinstance(error, sqlite3.DatabaseError):
+        elif 'sqlite3' in sys.modules and isinstance(error, sys.modules['sqlite3'].DatabaseError):
             error_code = 'STATE_CORRUPT' if getattr(error, 'sqlite_errorname', '') in ('SQLITE_CORRUPT', 'SQLITE_NOTADB') else 'STATE_UNAVAILABLE'
         elif isinstance(error, OSError):
             error_code = 'IO_ERROR'
