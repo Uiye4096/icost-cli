@@ -4,14 +4,20 @@ import datetime as dt
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 HERE=Path(__file__).resolve().parents[1]
 spec=importlib.util.spec_from_file_location('finance_helper', HERE/'scripts/finance_helper.py')
 h=importlib.util.module_from_spec(spec);spec.loader.exec_module(h)
+import icost_ledger
+
+os.environ.setdefault('ICOST_REQUEST_LEDGER_PATH',
+                      str(Path(tempfile.gettempdir()) / f'icost-skill-test-{os.getpid()}-missing-ledger.json'))
 
 
 def fixture(records=None):
@@ -73,6 +79,35 @@ class Helpers(unittest.TestCase):
         result=h.review_import(fixture([different]),doc(row()))
         self.assertEqual(result['rows'][0]['status'],'review')
         self.assertEqual(result['rows'][0]['reason'],'READBACK_MISMATCH')
+
+    def test_watermarkless_duplicate_is_proven_by_the_local_request_ledger(self):
+        data=fixture([transaction(remark='午饭')])
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_path=Path(tmp)/'request-ledger.json'
+            with mock.patch.dict(os.environ,{'ICOST_REQUEST_LEDGER_PATH':str(ledger_path)}):
+                ledger=icost_ledger.load(Path(tmp))
+                icost_ledger.remember(ledger,'fin_test_1',data['records'][0])
+                icost_ledger.save(Path(tmp),ledger)
+                result=h.review_import(data,doc(row()))
+                self.assertEqual(result['rows'][0]['status'],'duplicate')
+                self.assertEqual(result['rows'][0]['recordId'],'r')
+                changed=fixture([transaction(remark='午饭',amount='31.00')])
+                mismatch=h.review_import(changed,doc(row()))
+                self.assertEqual(mismatch['rows'][0]['status'],'review')
+                self.assertEqual(mismatch['rows'][0]['reason'],'READBACK_MISMATCH')
+
+    def test_suggest_excludes_cli_recorded_rows_from_history(self):
+        rs=[transaction(str(i),accountId='1') for i in range(6)]
+        data=fixture(rs)
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger_path=Path(tmp)/'request-ledger.json'
+            with mock.patch.dict(os.environ,{'ICOST_REQUEST_LEDGER_PATH':str(ledger_path)}):
+                ledger=icost_ledger.load(Path(tmp))
+                for index in range(4):
+                    icost_ledger.remember(ledger,'req_'+str(index),data['records'][index])
+                icost_ledger.save(Path(tmp),ledger)
+                result=h.suggest(data,'b','CNY')
+            self.assertEqual(result['samples90'],2)
 
     def test_similar_manual_entry_never_auto_skipped(self):
         result=h.review_import(fixture([transaction()]),doc(row()))

@@ -10,6 +10,8 @@ for _entry in (str(_REPO_ROOT / 'src'), str(_Path(__file__).resolve().parent)):
 
 import os as _os
 _os.environ.setdefault('ICOST_NO_UPDATE_CHECK', '1')
+_os.environ.setdefault('ICOST_READBACK_TIMEOUT', '0')
+_os.environ.setdefault('ICOST_READBACK_INTERVAL', '0')
 
 from contextlib import redirect_stdout
 import copy

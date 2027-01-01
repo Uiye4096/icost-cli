@@ -6,6 +6,36 @@
 
 > 版本号说明：项目早期曾在一夜之间连续使用 `v0.4.0`–`v1.1.0` 等小数式编号，不符合 SemVer。自 2026-12-26 起统一整理为规范 SemVer：首个功能完备、跨模型盲测通过的正式版本为 **1.0.0**；旧的中间过渡标签已移除，历史演进归档如下。
 
+## [1.2.4] - 2027-01-01
+
+### Fixed
+
+- **`record add` 默认不再在用户可见 remark 开头写入 `icost-cli:<request-id>` 水印**：历史版本无论是否传 `--note`，都会把 `icost-cli:<request-id>`（有 note 时换行追加）写入记录备注；现默认 `remark` 就是用户提供的 `--note` 原文（不传则为空字符串），URL `remark` 参数、intent、读回核对与最终落盘记录均不再出现请求 ID 标记。保留显式 `--embed-request-id`（默认关闭）以兼容仍需要旧备注标记的场景；CSV 导入（`records import`）继续使用既有 `icost-cli:import_<batch-id>_rN` 导入标记，批次回滚与查重语义不变。
+- **本地请求账本（`request-ledger.json`）替代水印实现幂等与防重**：新增 `src/icost_ledger.py`，在状态目录 `~/Library/Application Support/icost-cli/request-ledger.json`（`ICOST_REQUEST_LEDGER_PATH` 可覆盖，供测试隔离；默认随 `ICOST_STATE_DIR` 迁移）以 `requestId -> {recordId, fingerprint, createdAt}` 记录已确认请求；文件权限 `0600`、原子写入、拒绝符号链接/多链接/非本人文件，损坏或未知格式在派发前 fail-closed（`STATE_FORMAT_UNSUPPORTED`），绝不复用已用过的 requestId 重新派发。`fingerprint` 对 `bookId/type/amount/accountId/categoryId/timestamp/remark` 规范化后取 SHA-256，用于校验账本记录仍与请求一致。
+- **历史 `icost-cli:<id>` 前缀记录继续兼容识别**：`record add` 的预演、确认以及 skill 辅助脚本查重在旧标记记录上仍按旧格式匹配（有 note 时要求 `icost-cli:<id>\n<note>` 完整一致），确认/命中后自动补录进本地账本；带旧前缀的记录不会因升级而被重记。仅当 sqlite 日志或账本显示已确认而记录已被删除时返回 `PREVIOUS_ATTEMPT_NOT_RETRIED`，不重新投递。
+- **`record add --confirm` 回读改为基线 + 有界轮询，修复 iCost 4.8.0 异步落盘时的 `READBACK_FAILED`**：旧实现派发后只做一次即时读回，而 iCost 4.8.0 往往在约 2 秒后才把记录写入 Realm；立即捕获会撞上 App 写入期间的文件变化（`SNAPSHOT_CHANGED` / `SOURCE_CHANGED`）或看不到新记录，连续记账因此误报 `READBACK_FAILED`。现派发前通过新只读 reader 动作 `recordBaseline` 抓取目标账本活动记录 ID 基线；派发后在 `ICOST_READBACK_TIMEOUT`（默认 10 秒）内按 `ICOST_READBACK_INTERVAL`（默认 0.5 秒）轮询，只对基线之外的新增 record ID 调 `recordLookup` 并按完整意图核对（`bookId/type/amount/accountId/categoryId/timestamp/remark` 及币种、统计 flags、标签、转账账户等）；瞬时快照/读错误自动重试，字段不匹配或多条完全相同的新记录立即 `READBACK_FAILED`，窗口结束仍无新记录才返回 `READBACK_PENDING`。多笔同时间、不同商品（分类/金额/备注不同）由基线差集与完整意图核对区分。
+- **`record edit` 不再伪造/强行保留不存在的 marker**：记录本来没有 `icost-cli:` 标记时，`--note` 直接写入正文、清空备注得到空字符串，不会生成任何前缀；已有的历史标记默认保留并给出 warning，显式 `--strip-marker` 仍可剥离首行（`transfer edit`/`batch edit` 同样保持）。
+
+### Added
+
+- `record add --embed-request-id`（默认关闭）恢复旧的可见备注标记；`recordBaseline` 只读 reader 动作返回目标账本活动记录 `{id,timestamp,modifyTp}` 列表（`default` 匹配 `mutipleBookPkey` 为 `null`/`""`）。
+- 本地账本同时服务于 `record add --dry-run`（命中账本/旧标记时返回 `existingRecordId` 与 `wouldDispatch:false`）、`operations.sqlite3` 历史已确认记录恢复补录，以及 `skills/icost-finance` 查重与历史样本过滤；`ICOST_REQUEST_LEDGER_PATH`、`ICOST_READBACK_TIMEOUT`、`ICOST_READBACK_INTERVAL` 支持测试与调优覆盖。
+
+### Tests
+
+- 新增 `tests/test_v12_watermark.py`（31 项，已纳入 `npm test`）：覆盖默认无水印 remark（有/无 `--note`、空备注 NULL 落盘）、`--confirm` 落盘与账本文件（权限 `0600`、字段结构、环境变量覆盖、`--dry-run` 读取账本）、同 `requestId` 幂等（重复确认、不同意图拒绝、仅账本无 sqlite、记录被删不重发、已确认日志恢复补录、损坏账本 fail-closed、符号链接拒绝）、指纹规范化与字段敏感性、多笔同时间不同商品/同额同备注不同分类区分与并发无关新记录忽略/重复新记录不确认、`--embed-request-id`（有/无 note）、旧前缀记录识别与账本补录/备注不一致拒绝、读回轮询（延迟落盘、瞬时 `SNAPSHOT_CHANGED`/`SOURCE_CHANGED`/lookup 超时重试、持续错误 `READBACK_FAILED`、干净无记录 `READBACK_PENDING`、零超时单次尝试、字段不匹配快速失败）。扩展 `tests/test_v04.py` 锁定 `record edit` 不凭空生成 marker 且 `--strip-marker` 仍可用；`tests/test_realm-reader.cjs` 新增 `recordBaseline` 测试（30 项 Node 测试）；`skills/icost-finance/tests/test_finance_helper.py` 新增账本查重与样本过滤测试（17 项，1 项可选跳过）。
+
+### Changed
+
+- 版本与文档：`package.json` / `package-lock.json` 升至 `1.2.4`；`scripts/install.sh`、`scripts/install-writer.sh` 默认 tag 升至 `v1.2.4`；`README.md`、`docs/CLI_CONTRACT.md`、`docs/AGENTS.md`、`skills/icost-finance/SKILL.md` 与 `skills/icost-finance/references/recording.md`、`importing.md` 同步更新去水印、本地账本、`--embed-request-id`、读回轮询与 `record edit` 说明；`npm test` 注入 `ICOST_READBACK_TIMEOUT=0 ICOST_READBACK_INTERVAL=0` 保持离线单测快速。
+
+### Verification
+
+- `npm run check`、`npm test` 全绿：363 项 Python 单元测试（含新增 31 项 `test_v12_watermark.py` 与 1 项 `test_v04` 编辑回归）、30 项 Node 测试、17 项 skill 测试（1 项可选跳过）。
+- 离线与隔离测试全程使用模拟 reader/opener 与临时状态目录，未调用真实 URL opener，也未向 live `default.realm` 写入；本机只读 `./bin/icost doctor --json` 返回 `status=ok`、`realmReadable=true`、`modelsCount=25`、`realmVersion=20.2.0`。
+- 公开仓库隐私自检零个人路径、零个人邮箱、零真实账目；`bin/icost-realm-writer` 保持 `.gitignore` 不入库。
+- Release `v1.2.4` 复用已校验零路径 ARM64 写引擎 `icost-realm-writer-macos-arm64`（SHA-256 `f9f0069feffd23bccec79775fef0772c35fe33895a7135aa0a68264f42d8d28f`）与 `.sha256` 资产；Homebrew Tap 与 Magpie skill 同步至 `1.2.4`。
+
 ## [1.2.3] - 2026-12-28
 
 ### Fixed

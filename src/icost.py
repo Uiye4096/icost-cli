@@ -5,28 +5,35 @@ from __future__ import annotations
 import argparse
 from contextlib import contextmanager
 import datetime as dt
+from decimal import Decimal, InvalidOperation
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import sqlite3
 import stat
 import subprocess
 import sys
+import time
 
+import icost_ledger
 from icost_reader import (IcostError, capture, capture_for_write, ALLOW_UNTESTED_APP_ENV,
                           ISSUES_URL, ISSUE_FEEDBACK_GUIDANCE, SUPPORTED_APP_SERIES,
                           SUPPORTED_SCHEMA, SUPPORTED_SCHEMAS, SUPPORTED_SCHEMA_TEXT)
 from icost_currencies import CURRENCY_DIGITS, currency_code, currency_items
 
-from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, request_id, amount_text, date_epoch,
-                            resolve, resolve_book_ref, is_default_book, active_books, active_categories,
+from icost_requests import (TEST_ID, TEST_NAME, TIMEZONE, RECORD_TYPES, request_id, amount_text, date_epoch,
+                            resolve, resolve_book_ref, is_default_book, same_book_id, active_books, active_categories,
                             canonical, validate_write_options, marker, prepare, matching_record,
-                            foreground_env)
+                            record_matches_intent, allowed_remarks, uses_embedded_marker, foreground_env)
 
 API_VERSION = 2
 STORE_ID = 0x49434F53
 STORE_COLUMNS = ('request_id', 'intent', 'status', 'updated_at', 'record_id', 'last_error')
+DEFAULT_READBACK_TIMEOUT = 10.0
+DEFAULT_READBACK_INTERVAL = 0.5
+NON_RETRYABLE_READBACK_CODES = ('READBACK_MISMATCH', 'DUPLICATE_RECORDS')
 
 
 def utc_now():
@@ -154,6 +161,135 @@ def read_context(options, reader):
     return response
 
 
+def readback_timing():
+    """Readback poll window (bounded so an async App write can land before giving up)."""
+    def seconds(name, default):
+        raw = os.environ.get(name)
+        if raw is None or raw.strip() == '':
+            return default
+        try:
+            value = float(raw)
+        except ValueError:
+            return default
+        if not math.isfinite(value) or value < 0:
+            return default
+        return value
+    return (seconds('ICOST_READBACK_TIMEOUT', DEFAULT_READBACK_TIMEOUT),
+            seconds('ICOST_READBACK_INTERVAL', DEFAULT_READBACK_INTERVAL))
+
+
+def read_baseline(book_id, reader):
+    """Active record IDs already present in the target book before dispatch."""
+    response = reader({'action': 'recordBaseline', 'bookId': book_id})
+    if response.get('meta', {}).get('sourceChangedAfterCapture'):
+        raise IcostError('SOURCE_CHANGED', 'Source changed after capture; readback requires a fresh stable read')
+    items = response.get('data', {}).get('items')
+    if not isinstance(items, list):
+        raise IcostError('INVALID_READER_OUTPUT', 'Reader baseline response must contain an items list')
+    return {item['id'] for item in items
+            if isinstance(item, dict) and isinstance(item.get('id'), str) and item['id']}
+
+
+def lookup_record(record_id, reader):
+    response = reader({'action': 'recordLookup', 'recordId': record_id})
+    if response.get('meta', {}).get('sourceChangedAfterCapture'):
+        raise IcostError('SOURCE_CHANGED', 'Source changed after capture; readback requires a fresh stable read')
+    item = response.get('data', {}).get('item')
+    return item if isinstance(item, dict) else None
+
+
+def _candidate_identity(row, intent):
+    """Cheap identity filter for a record that appeared after the baseline snapshot."""
+    if row.get('status') not in (0, 1):
+        return False
+    if (row.get('remark') or '') not in allowed_remarks(intent):
+        return False
+    if uses_embedded_marker(intent):
+        return True
+    if not same_book_id(row.get('bookId'), intent['bookId']):
+        return False
+    if row.get('type') != RECORD_TYPES[intent['action']]:
+        return False
+    try:
+        return Decimal(row.get('amount')) == Decimal(intent['amount'])
+    except (InvalidOperation, TypeError, ValueError):
+        return False
+
+
+def _scan_new_records(intent, reader, baseline_ids):
+    response = reader({'action': 'recordBaseline', 'bookId': intent['bookId']})
+    meta = response.get('meta', {}) or {}
+    if meta.get('sourceChangedAfterCapture'):
+        raise IcostError('SOURCE_CHANGED', 'Source changed after capture; readback requires a fresh stable read')
+    items = response.get('data', {}).get('items')
+    if not isinstance(items, list):
+        raise IcostError('INVALID_READER_OUTPUT', 'Reader baseline response must contain an items list')
+    new_ids = [item['id'] for item in items
+               if isinstance(item, dict) and isinstance(item.get('id'), str) and item['id']
+               and item['id'] not in baseline_ids]
+    if not new_ids:
+        return None, meta
+    candidates = []
+    for record_id in new_ids:
+        row_response = reader({'action': 'recordLookup', 'recordId': record_id})
+        meta = row_response.get('meta', {}) or meta
+        if meta.get('sourceChangedAfterCapture'):
+            raise IcostError('SOURCE_CHANGED', 'Source changed after capture; readback requires a fresh stable read')
+        row = row_response.get('data', {}).get('item')
+        if not isinstance(row, dict):
+            continue
+        if _candidate_identity(row, intent):
+            candidates.append(row)
+    if not candidates:
+        return None, meta
+    matched, failure = [], None
+    for row in candidates:
+        try:
+            record_matches_intent(row, intent)
+            matched.append(row)
+        except IcostError as error:
+            failure = failure or error
+    if len(matched) == 1:
+        return matched[0], meta
+    if len(matched) > 1:
+        raise IcostError('DUPLICATE_RECORDS', 'Multiple new active records match the request intent')
+    raise failure or IcostError('READBACK_MISMATCH', 'Record does not match the complete authorized intent')
+
+
+def _poll_new_record(intent, reader, baseline_ids, timeout, interval):
+    """Poll fresh snapshots until the new record is visible or the window closes."""
+    deadline = time.monotonic() + timeout
+    saw_clean_read = False
+    last_meta = {}
+    last_error = None
+    while True:
+        try:
+            row, meta = _scan_new_records(intent, reader, baseline_ids)
+            saw_clean_read = True
+            last_meta = meta
+            last_error = None
+            if row is not None:
+                return row, None, meta
+        except IcostError as error:
+            if error.code in NON_RETRYABLE_READBACK_CODES:
+                return None, error, last_meta
+            last_error = error
+        except Exception as error:  # transient reader/IO failure while iCost is writing
+            last_error = error
+        if interval <= 0 or time.monotonic() >= deadline:
+            break
+        time.sleep(min(interval, max(0.0, deadline - time.monotonic())))
+    if last_error is not None and not saw_clean_read:
+        return None, last_error, last_meta
+    return None, None, last_meta
+
+
+def _remember_ledger(directory, request_id_value, record):
+    ledger = icost_ledger.load(directory)
+    icost_ledger.remember(ledger, request_id_value, record)
+    icost_ledger.save(directory, ledger)
+
+
 def submit(options, reader, opener, directory, *, expected_intent=None):
     validate_write_options(options)
     with operation_store(directory) as connection:
@@ -164,8 +300,43 @@ def submit(options, reader, opener, directory, *, expected_intent=None):
         previous = connection.execute('SELECT * FROM operations WHERE request_id=?', (options.request_id,)).fetchone()
         if previous and previous['intent'] != canonical(intent):
             raise IcostError('REQUEST_ID_INTENT_MISMATCH', 'This request ID already belongs to a different intent')
+        ledger = icost_ledger.load(directory)
+        entry = icost_ledger.lookup(ledger, options.request_id)
+        if entry is not None:
+            row = lookup_record(entry['recordId'], reader)
+            if row is None or row.get('status') not in (0, 1):
+                if previous is not None:
+                    store_state(connection, options.request_id, intent, 'unknown',
+                                previous['record_id'], previous['last_error'] or
+                                'No matching active record in fresh readback; never replay automatically')
+                return {'status': 'pending', 'code': 'PREVIOUS_ATTEMPT_NOT_RETRIED',
+                        'data': {'requestId': options.request_id, 'openedUrl': False}, 'meta': before.get('meta', {})}
+            try:
+                record_matches_intent(row, intent)
+            except IcostError:
+                if previous is None:
+                    raise IcostError('REQUEST_ID_INTENT_MISMATCH',
+                                     'This request ID already belongs to a different intent')
+                raise
+            store_state(connection, options.request_id, intent, 'confirmed', row['id'])
+            return {'status': 'already-recorded', 'data': {'requestId': options.request_id,
+                    'recordId': row['id'], 'openedUrl': False}, 'meta': before.get('meta', {})}
+        if previous is not None and previous['status'] == 'confirmed' and previous['record_id']:
+            row = lookup_record(previous['record_id'], reader)
+            if row is not None and row.get('status') in (0, 1):
+                try:
+                    record_matches_intent(row, intent)
+                except IcostError:
+                    row = None
+            else:
+                row = None
+            if row is not None:
+                _remember_ledger(directory, options.request_id, row)
+                return {'status': 'already-recorded', 'data': {'requestId': options.request_id,
+                        'recordId': row['id'], 'openedUrl': False}, 'meta': before.get('meta', {})}
         record = matching_record(before['data'], intent)
         if record:
+            _remember_ledger(directory, options.request_id, record)
             store_state(connection, options.request_id, intent, 'confirmed', record['id'])
             return {'status': 'already-recorded', 'data': {'requestId': options.request_id,
                     'recordId': record['id'], 'openedUrl': False}, 'meta': before.get('meta', {})}
@@ -175,6 +346,7 @@ def submit(options, reader, opener, directory, *, expected_intent=None):
                         'No matching active record in fresh readback; never replay automatically')
             return {'status': 'pending', 'code': 'PREVIOUS_ATTEMPT_NOT_RETRIED',
                     'data': {'requestId': options.request_id, 'openedUrl': False}, 'meta': before.get('meta', {})}
+        baseline_ids = read_baseline(intent['bookId'], reader)
         store_state(connection, options.request_id, intent, 'pending')
         try:
             opener(url)
@@ -182,20 +354,21 @@ def submit(options, reader, opener, directory, *, expected_intent=None):
             store_state(connection, options.request_id, intent, 'unknown', error=str(error)[:500])
             return {'status': 'pending', 'code': 'DISPATCH_UNCERTAIN',
                     'data': {'requestId': options.request_id, 'openedUrl': None, 'dispatchAttempted': True}}
-        try:
-            after = read_context(options, reader)
-            record = matching_record(after['data'], intent)
-        except Exception as error:
-            store_state(connection, options.request_id, intent, 'unknown', error=str(error)[:500])
+        timeout, interval = readback_timing()
+        record, failure, meta = _poll_new_record(intent, reader, baseline_ids, timeout, interval)
+        if failure is not None:
+            store_state(connection, options.request_id, intent, 'unknown', error=str(failure)[:500])
             return {'status': 'pending', 'code': 'READBACK_FAILED',
                     'data': {'requestId': options.request_id, 'openedUrl': True}}
         if record:
             store_state(connection, options.request_id, intent, 'confirmed', record['id'])
+            _remember_ledger(directory, options.request_id, record)
             return {'status': 'confirmed', 'data': {'requestId': options.request_id,
-                    'recordId': record['id'], 'openedUrl': True}, 'meta': after.get('meta', {})}
-        store_state(connection, options.request_id, intent, 'pending', error='Not visible in immediate readback; no automatic retry')
+                    'recordId': record['id'], 'openedUrl': True}, 'meta': meta}
+        store_state(connection, options.request_id, intent, 'pending',
+                    error='Not visible in readback window; no automatic retry')
         return {'status': 'pending', 'code': 'READBACK_PENDING',
-                'data': {'requestId': options.request_id, 'openedUrl': True}, 'meta': after.get('meta', {})}
+                'data': {'requestId': options.request_id, 'openedUrl': True}, 'meta': meta}
 
 
 class Parser(argparse.ArgumentParser):
@@ -287,6 +460,8 @@ def parser():
     add.add_argument('--tags', help='Comma-separated tag names or stable IDs')
     add.add_argument('--currency', default='CNY')
     add.add_argument('--note', default='')
+    add.add_argument('--embed-request-id', action='store_true',
+                     help='Legacy compatibility: prefix remark with icost-cli:<request-id> (default off; remark is exactly --note)')
     add.add_argument('--background', action='store_true', default=True, help='Compatibility option: hidden background launch is already the default')
     add.add_argument('--foreground', action='store_true', help='Bring iCost to the foreground instead of launching hidden in the background')
     mode = add.add_mutually_exclusive_group()
@@ -305,7 +480,7 @@ def parser():
     for name in ('amount', 'category', 'note', 'date', 'time', 'book', 'account', 'currency'):
         edit.add_argument('--' + name)
     edit.add_argument('--strip-marker', action='store_true',
-                      help='Explicitly strip leading icost-cli:<id> line from remark (default preserves marker)')
+                      help='Explicitly strip a leading icost-cli:<id> line from remark (default preserves an existing marker; never creates one)')
     edit.add_argument('--rate', help='Cross-currency rate: 1 record-currency unit = RATE account-currency units '
                                     '(or CNY when no account is bound); default reads the iCost CNY currency table')
     edit.add_argument('--clear-account', action='store_true')
@@ -676,7 +851,7 @@ def parser():
     xe.add_argument('--to-account', help='New destination account')
     xe.add_argument('--note', help='New remark text')
     xe.add_argument('--strip-marker', action='store_true',
-                    help='Explicitly strip leading icost-cli:<id> line from remark (default preserves marker)')
+                    help='Explicitly strip a leading icost-cli:<id> line from remark (default preserves an existing marker; never creates one)')
     xe.add_argument('--date', help='YYYY-MM-DD (Asia/Shanghai)')
     xe.add_argument('--time', help='HH:mm (Asia/Shanghai)')
     xe.add_argument('--book', help='Assign book name or ID')
@@ -802,7 +977,7 @@ def parser():
     bat_ed.add_argument('--id', action='append', help='Single record ID (repeatable)')
     bat_ed.add_argument('--book', help='Move records to target active book (name, ID, or "default"); resolves --category in target book, refreshes typeIconTitle/typeIconName, and raises the --ids-file batch cap to 5000')
     bat_ed.add_argument('--category', help='New category name or ID (requires homogeneous type; resolved in --book when provided, else homogeneous source book)')
-    bat_ed.add_argument('--append-note', help='Append text to remark (preserves icost-cli marker unless --strip-marker)')
+    bat_ed.add_argument('--append-note', help='Append text to remark (preserves an existing icost-cli marker unless --strip-marker)')
     bat_ed.add_argument('--strip-marker', action='store_true',
                         help='Explicitly strip leading icost-cli:<id> line from remark; raises edit batch cap to 5000')
     bat_ed.add_argument('--tags', help='Replace all tags: comma-separated names or IDs')
@@ -1495,6 +1670,12 @@ def execute(options, reader, opener, directory):
         response = read_context(options, reader)
         intent, url = prepare(options, response['data'])
         record = matching_record(response['data'], intent)
+        ledger_entry = icost_ledger.lookup(icost_ledger.load(directory), options.request_id)
+        if record is None and ledger_entry is not None:
+            row = lookup_record(ledger_entry['recordId'], reader)
+            if row is not None and row.get('status') in (0, 1):
+                record_matches_intent(row, intent)
+                record = row
         try:
             previous = show_operation(options.request_id, directory)
         except IcostError as error:
@@ -1506,7 +1687,8 @@ def execute(options, reader, opener, directory):
         return {'status': 'dry-run', 'data': {'intent': intent, 'url': url,
                 'openedUrl': False, 'existingRecordId': record['id'] if record else None,
                 'operationStatus': previous['status'] if previous else None,
-                'wouldDispatch': not previous and record is None}, 'meta': response.get('meta', {})}
+                'wouldDispatch': not previous and ledger_entry is None and record is None},
+                'meta': response.get('meta', {})}
     if options.command == 'doctor':
         response = reader({'action': 'doctor'})
         response['data']['writePolicy'] = {

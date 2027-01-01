@@ -271,6 +271,19 @@ test('status one records are listed and found by marker; deleted and unknown sta
     assert.equal(read({action: 'context', bookId: 'book-1', marker}).data.matchCount, 0);
   }
 });
+test('recordBaseline lists compact active identities for the requested book only', () => {
+  const book1 = read({action: 'recordBaseline', bookId: 'book-1'}).data;
+  assert.deepEqual(book1.items.map(item => item.id).sort(), ['r0', 'r1', 'r2', 'r5', 'r6']);
+  assert.equal(book1.total, book1.items.length);
+  assert.ok(book1.items.every(item => Object.keys(item).sort().join(',') === 'id,modifyTp,timestamp'));
+  assert.equal(book1.items.find(item => item.id === 'r1').timestamp, start + 100000);
+  const def = read({action: 'recordBaseline', bookId: 'default'}).data;
+  assert.deepEqual(def.items.map(item => item.id).sort(), ['r10', 'r11']);
+  const other = read({action: 'recordBaseline', bookId: 'other'}).data;
+  assert.deepEqual(other.items.map(item => item.id).sort(), ['r4', 'r9']);
+  assert.throws(() => validateRequest({action: 'recordBaseline'}), /book ID/);
+  assert.throws(() => validateRequest({action: 'recordBaseline', bookId: ''}), /book ID/);
+});
 test('same version with a missing or mistyped required property is rejected', () => {
   const realm = new Realm({path: file, readOnly: true});
   try {

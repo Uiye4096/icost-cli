@@ -14,6 +14,8 @@ for _entry in (str(_REPO_ROOT / 'src'), str(_Path(__file__).resolve().parent)):
 
 import os as _os
 _os.environ.setdefault('ICOST_NO_UPDATE_CHECK', '1')
+_os.environ.setdefault('ICOST_READBACK_TIMEOUT', '0')
+_os.environ.setdefault('ICOST_READBACK_INTERVAL', '0')
 
 import base64
 from contextlib import ExitStack, redirect_stdout
@@ -1185,6 +1187,27 @@ class V04Tests(unittest.TestCase):
         # Single-line marker-only remark strips cleanly to empty string
         self.fixture.records['REC1']['remark'] = 'icost-cli:only_key_123'
         code, conf = self.confirm(['record', 'edit', 'REC1', '--strip-marker'])
+        self.assertEqual((code, conf['status']), (0, 'confirmed'), conf)
+        self.assertEqual(self.fixture.records['REC1']['remark'], '')
+
+    def test_record_edit_never_invents_a_marker_for_plain_remarks(self):
+        self.fixture.records['REC1']['remark'] = '旧备注'
+        code, dry = self.run_cli(['record', 'edit', 'REC1', '--note', '新备注'])
+        self.assertEqual((code, dry['status']), (0, 'dry-run'), dry)
+        self.assertEqual(dry['data']['after']['remark'], '新备注')
+        self.assertFalse(dry['data']['after']['remark'].startswith('icost-cli:'))
+        self.assertFalse(any('marker' in warning for warning in dry['data']['warnings']))
+        code, conf = self.confirm(['record', 'edit', 'REC1', '--note', '新备注'])
+        self.assertEqual((code, conf['status']), (0, 'confirmed'), conf)
+        self.assertEqual(self.fixture.records['REC1']['remark'], '新备注')
+
+        # --strip-marker still works on marker-less remarks and never adds one.
+        code, conf = self.confirm(['record', 'edit', 'REC1', '--strip-marker', '--note', '纯文本'])
+        self.assertEqual((code, conf['status']), (0, 'confirmed'), conf)
+        self.assertEqual(self.fixture.records['REC1']['remark'], '纯文本')
+
+        # Clearing the note on a plain record leaves it empty instead of a marker.
+        code, conf = self.confirm(['record', 'edit', 'REC1', '--note', ''])
         self.assertEqual((code, conf['status']), (0, 'confirmed'), conf)
         self.assertEqual(self.fixture.records['REC1']['remark'], '')
 

@@ -75,7 +75,7 @@ function validatePath(file) {
   return fs.realpathSync(file);
 }
 function validateRequest(request) {
-  if (!request || !['doctor', 'books', 'budgets', 'accounts', 'assetGroups', 'categories', 'records', 'tags', 'context',
+  if (!request || !['doctor', 'books', 'budgets', 'accounts', 'assetGroups', 'categories', 'records', 'recordBaseline', 'tags', 'context',
     'catalog', 'finance', 'fullAudit', 'recordLookup', 'accountLookup', 'accountAnchors', 'currencyRates', 'writeContext',
     'savings', 'debts', 'regularPlans', 'templates', 'images', 'systemTables'].includes(request.action)) {
     fail('INVALID_QUERY', 'Unsupported reader action');
@@ -100,6 +100,10 @@ function validateRequest(request) {
     } else if (typeof request.bookId !== 'string' || !request.bookId || request.bookId.length > 512) {
       fail('INVALID_QUERY', 'A stable book ID is required');
     }
+  }
+  if (request.action === 'recordBaseline' &&
+      (typeof request.bookId !== 'string' || !request.bookId || request.bookId.length > 512)) {
+    fail('INVALID_QUERY', 'A stable book ID is required');
   }
   if (request.includeInactive !== undefined && typeof request.includeInactive !== 'boolean') {
     fail('INVALID_QUERY', 'includeInactive must be boolean');
@@ -1112,6 +1116,17 @@ function query(realm, request) {
       rows = rows.sorted([['timestamp', true], ['pKey', false]]);
       return {items: rows.slice(request.offset, request.offset + request.limit).map(record),
         total: rows.length, offset: request.offset, limit: request.limit};
+    }
+    case 'recordBaseline': {
+      let rows = realm.objects('ICRecordModel').filtered('status == 0 OR status == 1');
+      if (request.bookId === 'default') {
+        rows = rows.filtered('mutipleBookPkey == nil OR mutipleBookPkey == ""');
+      } else {
+        rows = rows.filtered('mutipleBookPkey == $0', request.bookId);
+      }
+      const items = Array.from(rows, row => ({id: row.pKey, timestamp: row.timestamp, modifyTp: row.modifyTp}));
+      items.sort((a, b) => (b.timestamp - a.timestamp) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      return {items, total: items.length};
     }
   }
 }

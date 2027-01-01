@@ -60,7 +60,7 @@ def parse_csv(file, identity):
                 account=row.get('account') or None, from_account=row.get('from_account') or None,
                 to_account=row.get('to_account') or None, date=row['date'], time=row.get('time') or '00:00',
                 note=row.get('note', ''), no_count=row.get('no_count') == '1', no_budget=row.get('no_budget') == '1',
-                request_id=row_id, confirm=True,
+                request_id=row_id, confirm=True, embed_request_id=True,
             )
             rows.append(options)
         if not rows:

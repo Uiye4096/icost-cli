@@ -249,6 +249,33 @@ def marker(options):
     return 'icost-cli:' + options.request_id + ('\n' + options.note if options.note else '')
 
 
+def embed_request_id(options):
+    """Legacy opt-in visible marker (--embed-request-id); off by default since v1.2.4."""
+    return bool(getattr(options, 'embed_request_id', False))
+
+
+def remark_for(options):
+    if embed_request_id(options):
+        return marker(options)
+    return options.note or ''
+
+
+def legacy_marker(intent):
+    note = intent.get('note') or ''
+    return 'icost-cli:' + intent['requestId'] + ('\n' + note if note else '')
+
+
+def allowed_remarks(intent):
+    """Remark forms accepted for readback: the current remark and the historical marker."""
+    return {intent.get('remark') or '', legacy_marker(intent)}
+
+
+def uses_embedded_marker(intent):
+    """Whether this intent carries the legacy visible icost-cli:<request-id> marker."""
+    remark = intent.get('remark') or ''
+    return remark.startswith('icost-cli:' + intent['requestId']) and remark == legacy_marker(intent)
+
+
 def unique_name(selected, all_items, label):
     if not selected.get('title') or sum(row.get('title') == selected['title'] for row in all_items) != 1:
         raise IcostError('AMBIGUOUS', f'Official URL requires a unique {label} name, including inactive names')
@@ -296,7 +323,7 @@ def prepare(options, context):
     no_budget = test_book or bool(getattr(options, 'no_budget', False))
     intent = {'action': kind, 'requestId': options.request_id, 'bookId': book['id'], 'book': book['title'],
               'categoryId': None, 'category': None, 'amount': amount, 'currency': currency, 'accountId': None,
-              'noCount': no_count, 'noBudget': no_budget, 'note': options.note, 'remark': marker(options)}
+              'noCount': no_count, 'noBudget': no_budget, 'note': options.note, 'remark': remark_for(options)}
     parameters = {'amount': amount, 'currency': currency, 'remark': intent['remark'],
                   'noCount': str(int(no_count)), 'noBudget': str(int(no_budget))}
     if not is_default_book(book):
@@ -346,30 +373,32 @@ def zero_charge(value):
         return False
 
 
-def matching_record(context, intent):
-    rows = context['records']
-    count = context.get('matchCount', len(rows))
-    if count == 0:
-        return None
-    if count != 1 or len(rows) != 1:
-        raise IcostError('DUPLICATE_RECORDS', 'Multiple active records have the request marker')
-    row = rows[0]
+def record_matches_intent(row, intent):
+    """Validate one candidate record against the complete authorized intent.
+
+    The remark may equal the current intent remark (a plain --note, or the
+    optional embedded marker) or the historical ``icost-cli:<id>\\n<note>``
+    marker written by older CLI versions.
+    """
+    remarks = allowed_remarks(intent)
     try:
         same_amount = Decimal(row['amount']) == Decimal(intent['amount'])
     except (KeyError, TypeError, InvalidOperation):
         same_amount = False
     valid = (same_amount and isinstance(row.get('id'), str) and bool(row['id']) and
-             same_book_id(row.get('bookId'), intent['bookId']) and row.get('remark') == intent['remark'] and
+             same_book_id(row.get('bookId'), intent['bookId']) and
+             (row.get('remark') or '') in remarks and
              row.get('currency') == intent['currency'] and row.get('type') == RECORD_TYPES[intent['action']] and
              row.get('status') in (0, 1) and row.get('noCount') is intent['noCount'] and row.get('noBudget') is intent['noBudget'])
+    context = row.get('financialContext') or {}
     if intent['action'] == 'transfer':
         # Legacy undated intents cannot certify the date of a saved transfer.
         valid = (valid and bool(intent.get('date')) and bool(intent.get('time')) and
                  row.get('accountId') in ('', None) and
                  row.get('fromAccountId') == intent['fromAccountId'] and row.get('toAccountId') == intent['toAccountId'] and
-                 row.get('financialContext', {}).get('transferType') == 0 and
-                 zero_charge(row.get('financialContext', {}).get('feePrice')) and
-                 zero_charge(row.get('financialContext', {}).get('discountPrice')))
+                 context.get('transferType') == 0 and
+                 zero_charge(context.get('feePrice')) and
+                 zero_charge(context.get('discountPrice')))
     else:
         valid = (valid and row.get('categoryId') == intent['categoryId'] and
                  (row.get('accountId') == intent['accountId'] if intent['accountId'] else row.get('accountId') in ('', None)) and
@@ -390,5 +419,15 @@ def matching_record(context, intent):
         except (ValueError, TypeError, KeyError, OverflowError):
             valid = False
     if not valid:
-        raise IcostError('READBACK_MISMATCH', 'Marked record does not match the complete authorized intent')
+        raise IcostError('READBACK_MISMATCH', 'Record does not match the complete authorized intent')
     return row
+
+
+def matching_record(context, intent):
+    rows = context['records']
+    count = context.get('matchCount', len(rows))
+    if count == 0:
+        return None
+    if count != 1 or len(rows) != 1:
+        raise IcostError('DUPLICATE_RECORDS', 'Multiple active records carry this request identity')
+    return record_matches_intent(rows[0], intent)

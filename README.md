@@ -16,7 +16,7 @@
 
 </div>
 
-> 当前版本 **v1.2.3**，变更见 [CHANGELOG.md](CHANGELOG.md)。
+> 当前版本 **v1.2.4**，变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 前提条件
 
@@ -74,6 +74,7 @@ flowchart LR
 ```
 
 - **只读**：每次查询捕获哈希校验的私有临时副本，绝不把 Realm 指向 live 数据库。
+- **无水印记账（v1.2.4）**：`record add` 默认把 `remark` 直接设为 `--note` 原文（不传则为空），不再写入 `icost-cli:<request-id>` 前缀；幂等去重由本地账本 `~/Library/Application Support/icost-cli/request-ledger.json`（`ICOST_REQUEST_LEDGER_PATH` 可覆盖）和字段指纹维护，并兼容识别历史上带旧前缀的记录；确需旧标记时可显式加 `--embed-request-id`。`--confirm` 读回改为派发前记录 ID 基线 + 有界轮询（默认 10 秒窗口），修复 iCost 4.8.0 异步落盘约 2 秒才可见时的 `READBACK_FAILED` 误报，并按完整字段区分同时间不同商品的记录。
 - **状态口径（v1.2.2）**：`ICMutipleBookModel` 与 `ICRecordTypeModelV2` 的 `status` 0 和 1 均为活跃，2 为软删除；`books`/`categories`/`records`/`budget` 及各写命令统一按此解析，避免漏掉 App 创建的自建账本。
 - **备份符号链接权限（v1.2.3）**：备份 `Data` 时在支持 `os.lchmod` 的 macOS 上恢复符号链接自身权限（iCost 容器内常见 `0700`），避免 umask 022 下新建符号链接变为 `0755` 导致清单校验不一致并误报 `BACKUP_FAILED`；普通文件与目录权限、mtime 照常保留，校验逻辑未放宽。
 - **受控写入**：`--dry-run` 生成变更计划与 `planHash` → `--confirm` 绑定计划 → 全量备份 `Data` 并校验 SHA-256 → 单事务提交 → 全新快照按稳定 ID 读回核对。
@@ -101,6 +102,7 @@ flowchart LR
 | 记一笔支出 | `icost record add --type expense --book '日常' --category '餐饮' --amount 12.50 --account '现金' --request-id exp_001 --dry-run --json` |
 | 记一笔收入 | `icost record add --type income --book '日常' --category '工资' --amount 100.00 --account '银行卡' --date 2026-11-03 --time 08:30 --request-id inc_001 --dry-run --json` |
 | CSV 批量导入 | `icost records import --file statement.csv --batch-id bank_202611 --dry-run --json` |
+| 旧标记兼容 | `icost record add ... --embed-request-id --dry-run --json`（仅兼容需要 `icost-cli:<id>` 备注前缀的旧场景，默认关闭） |
 | 修改 / 软删记录 | `icost record edit '<记录ID>' --amount 12.50 --note '午饭' --dry-run --json` · `icost record delete '<记录ID>' --dry-run --json` |
 
 ### 分类标签、分期储蓄与批量
@@ -115,8 +117,8 @@ flowchart LR
 ## AI Agent 集成
 
 - **内置 Skill**：[`skills/icost-finance/`](skills/icost-finance/SKILL.md) 覆盖查账、文字/截图记账、账单整理、消费分析、预算复盘与批量迁移，复制到你的 Agent skills 目录即可使用。
-- **静默后台**：官方 URL 记账与 `--restart-app` 默认 `open -g -j` 隐藏后台启动，不抢前台焦点（App 自身仍可能显示提示；需要前台时用 `--foreground`）。
-- **程序化接口**：全部命令支持 `--json`（`apiVersion=2`），返回稳定的 `status` / `code` / `message` 与退出码；`request-id` 幂等去重，`pending` 禁止自动重发。
+- **静默后台**：官方 URL 记账与 `--restart-app` 默认 `open -g -j` 隐藏后台启动，不抢前台焦点（App 自身仍可能显示提示；需要前台时用 `--foreground`）。`record add --confirm` 默认在派发前抓取目标账本记录 ID 基线，派发后轮询新鲜读回并在账本中记录 `requestId -> recordId`。
+- **程序化接口**：全部命令支持 `--json`（`apiVersion=2`），返回稳定的 `status` / `code` / `message` 与退出码；`request-id` 幂等去重由本地账本（兼容旧 `icost-cli:` 前缀）保证且不污染默认备注，`pending` 禁止自动重发。
 
 ## 响应与退出码
 

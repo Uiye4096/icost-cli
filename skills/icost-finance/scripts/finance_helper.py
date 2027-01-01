@@ -29,12 +29,35 @@ def _resolve_root():
 ROOT = _resolve_root()
 SRC = ROOT / 'src'
 sys.path.insert(0, str(SRC))
+import icost_ledger
 from icost_reader import IcostError, capture
 from icost_requests import (TIMEZONE, RECORD_TYPES, active_books, is_default_book, resolve,
                             resolve_book_ref, same_book_id, select_account, prepare,
-                            matching_record, request_id)
+                            matching_record, record_matches_intent, request_id)
 from export_finance import prepare as prepare_snapshot, capture_finance
 from icost_importer import COLUMNS, MAX_ROWS, MAX_BYTES
+
+
+def _state_dir():
+    return Path(os.environ.get('ICOST_STATE_DIR', Path.home() / 'Library/Application Support/icost-cli'))
+
+
+def _ledger():
+    try:
+        return icost_ledger.load(_state_dir())
+    except IcostError:
+        return {'version': icost_ledger.LEDGER_VERSION, 'requests': {}}
+
+
+def _ledger_duplicate(intent, data):
+    entry = icost_ledger.lookup(_ledger(), intent['requestId'])
+    if not entry:
+        return None
+    row = next((r for r in data['records'] if r.get('id') == entry['recordId'] and r.get('status') in (0, 1)), None)
+    if row is None:
+        return None
+    # Raises READBACK_MISMATCH when the recorded row no longer matches the intent.
+    return record_matches_intent(row, intent)
 
 
 def private_file(path, text):
@@ -71,6 +94,8 @@ def suggest(data, book, currency, kind='expense', category=None, merchant=None):
         except IcostError:
             continue
     reference = dt.datetime.fromisoformat(data['meta']['capturedAt']).astimezone(TIMEZONE).date()
+    ledger_ids = {entry['recordId'] for entry in _ledger()['requests'].values()
+                  if isinstance(entry, dict) and isinstance(entry.get('recordId'), str)}
     history = []
     for row in data['records']:
         date = dt.date.fromisoformat(row['date'])
@@ -78,6 +103,7 @@ def suggest(data, book, currency, kind='expense', category=None, merchant=None):
                 same_book_id(row['bookId'], selected['id']) and row['currency'] == currency and
                 0 <= (reference-date).days < 90 and
                 not row.get('excludedReasons') and
+                row.get('id') not in ledger_ids and
                 not (row.get('remark') or '').startswith('icost-cli:')):
             history.append(row)
     recent = [r for r in history if (reference-dt.date.fromisoformat(r['date'])).days < 30]
@@ -162,8 +188,8 @@ def review_import(data, document):
                     marker = 'icost-cli:' + intent['requestId']
                     marked = [r for r in data['records'] if r['status'] in (0, 1) and
                               ((r.get('remark') or '') == marker or (r.get('remark') or '').startswith(marker+'\n'))]
-                    if marked:
-                        match = matching_record({'records': marked}, intent)
+                    match = matching_record({'records': marked}, intent) if marked else _ledger_duplicate(intent, data)
+                    if match:
                         item.update(status='duplicate', reason='same-request-and-complete-intent', recordId=match['id'])
                     else:
                         similar = [r['id'] for r in data['records'] if r['status'] in (0, 1) and

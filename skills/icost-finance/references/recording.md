@@ -49,7 +49,7 @@ python3 ~/.codex/skills/icost-finance/scripts/finance_helper.py suggest \
 
 预演成功且意图与用户指令一致后，以完全相同字段将 `--dry-run` 换成 `--confirm`。这一步由助手执行，无需让用户复制命令或再次批准同一笔。未指定账户且也无法推断时，询问候选；不能为了快速通过而静默改成无账户。
 
-同一请求 ID 在预演、确认和核对中保持不变。无来源交易号时可生成 UUID 并保存本次意图；不要从当前秒数反复生成新 ID。对同一截图的重发或“刚才那笔”先查看之前结果，不当成新指令再记一遍。来源交易号也不能证明所有字段都匹配。
+同一请求 ID 在预演、确认和核对中保持不变。无来源交易号时可生成 UUID 并保存本次意图；不要从当前秒数反复生成新 ID。对同一截图的重发或“刚才那笔”先查看之前结果，不当成新指令再记一遍。来源交易号也不能证明所有字段都匹配。自 v1.2.4 起 `record add` 默认把 `remark` 设为 `--note` 原文（不传为空），不再添加 `icost-cli:<request-id>` 水印；幂等与确认记录映射由本机 `~/Library/Application Support/icost-cli/request-ledger.json`（`ICOST_REQUEST_LEDGER_PATH` 可覆盖）维护并兼容旧前缀记录。仅当旧流程明确依赖备注标记时才加 `--embed-request-id`。
 
 转账必须传 `--from-account`、`--to-account`、显式日期及时间，不传 category/account。本机保存完整匹配后可以报告已记；手机同步只有用户或获准的手机侧证据能确认。遇到 pending 保留请求，明确“结果尚未核实”，不自动重发或重启 App。
 
@@ -59,7 +59,7 @@ python3 ~/.codex/skills/icost-finance/scripts/finance_helper.py suggest \
 
 1. `icost record edit <记录ID> [--amount|--category|--note|--strip-marker|--date|--time|--book|--account|--clear-account|--currency|--rate ...] --dry-run --json`
    - 支持普通 type 0/1 记录，以及独立的 `cancelled_like`（`type=0, claimStatusType=0`, 无其他活跃成员）`claimId` 支出与合法 `fromAccountId` 支出（`toAccountId` 为空且 `fromAccountId == accountId` 或 `accountId` 为空；改账户/解绑时同步 `fromAccountID` 并保持 `claimId` 元数据不变）；转账、余额锚点、活跃/部分/已结清报销（`type=4` 或 `claimStatusType != 0`）、退款、分期、手续费/优惠、自动记账等会返回 `*_UNSUPPORTED_RECORD`，说明需在 iCost App 改。
-   - 备注保留 `icost-cli:` 标记。改币种时 `rates` 重写为 `{"CNY":{<币种>:rate}}`（非 CNY 账户再加 `{账户币种:{<币种>:rate}}`，CNY 为 `{"CNY":{"CNY":1}}`）。记录可留在原账户上改用异币种；`--rate NUM` 表示 1 记录币种 = NUM 账户币种（无账户为 CNY），不传则用 iCost CNY 汇率表（过旧会警告）。单独 `--rate` 可改既有跨币种记录汇率。同币传 `--rate` 报 `RATE_NOT_APPLICABLE`，非法/<=0/NaN 汇率报 `INVALID_RATE`，缺率报 `UNSUPPORTED_CURRENCY`。改账户/账本会影响余额与统计；dry-run 的 `exchangeRate`/`accountImpact` 给出汇率来源与预测余额（ROUND_HALF_EVEN），但写入不改账户，iCost 打开/同步后重算。
+   - 备注默认只保留记录上实际存在的旧 `icost-cli:` 标记（不存在的不会被创建；无标记记录直接写 `--note` 原文或清空），显式 `--strip-marker` 仍可剥离首行旧标记。改币种时 `rates` 重写为 `{"CNY":{<币种>:rate}}`（非 CNY 账户再加 `{账户币种:{<币种>:rate}}`，CNY 为 `{"CNY":{"CNY":1}}`）。记录可留在原账户上改用异币种；`--rate NUM` 表示 1 记录币种 = NUM 账户币种（无账户为 CNY），不传则用 iCost CNY 汇率表（过旧会警告）。单独 `--rate` 可改既有跨币种记录汇率。同币传 `--rate` 报 `RATE_NOT_APPLICABLE`，非法/<=0/NaN 汇率报 `INVALID_RATE`，缺率报 `UNSUPPORTED_CURRENCY`。改账户/账本会影响余额与统计；dry-run 的 `exchangeRate`/`accountImpact` 给出汇率来源与预测余额（ROUND_HALF_EVEN），但写入不改账户，iCost 打开/同步后重算。
    - `--account` 显式换账户仍要求目标账户币种与编辑后币种一致；`--clear-account` 解除绑定。真实记录改汇率前先向用户确认汇率数值与依据（如 `1 USD = 7.05 CNY`），不要自行替用户决定汇率。
 2. `icost record delete <记录ID> --dry-run --json`：软删除；开同步时 App 下次启动清除该行。
 3. `icost account rename <账户ID或名称> --name <新名> --dry-run --json`：活动未归档账户且新名唯一；有活动关联记录时会做同值刷新；建议 `--restart-app`。

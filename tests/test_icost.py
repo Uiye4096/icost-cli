@@ -10,6 +10,8 @@ for _entry in (str(_REPO_ROOT / 'src'), str(_Path(__file__).resolve().parent)):
 
 import os as _os
 _os.environ.setdefault('ICOST_NO_UPDATE_CHECK', '1')
+_os.environ.setdefault('ICOST_READBACK_TIMEOUT', '0')
+_os.environ.setdefault('ICOST_READBACK_INTERVAL', '0')
 
 import copy
 from contextlib import closing, redirect_stdout
@@ -45,7 +47,7 @@ def tearDownModule():
 
 def options(**changes):
     values = dict(book=icost.TEST_NAME, category='应用软件', amount='0.01', currency='CNY',
-                  request_id='offline_001', note='', confirm=True)
+                  request_id='offline_001', note='', confirm=True, embed_request_id=True)
     values.update(changes)
     return SimpleNamespace(**values)
 
@@ -62,7 +64,7 @@ class FixtureReader:
 
     def context(self, remark):
         rows = [copy.deepcopy(row) for row in self.records if row['status'] in (0, 1) and
-                (row['remark'] == remark or row['remark'].startswith(remark + '\n'))]
+                ((row.get('remark') or '') == remark or (row.get('remark') or '').startswith(remark + '\n'))]
         return dict(books=copy.deepcopy(self.books), categories=copy.deepcopy(self.categories),
                     records=rows[:2], matchCount=len(rows), accounts=copy.deepcopy(self.accounts))
 
@@ -86,6 +88,17 @@ class FixtureReader:
             offset, limit = query['offset'], query['limit']
             data = {'items': rows[offset:offset + limit], 'total': len(rows), 'limit': limit, 'offset': offset}
         elif action == 'doctor': data = {'realmReadable': True}
+        elif action == 'recordBaseline':
+            book_id = query['bookId']
+            rows = [row for row in self.records if row.get('status') in (0, 1) and
+                    (row.get('bookId') in (None, '', 'default') if book_id == 'default'
+                     else row.get('bookId') == book_id)]
+            items = [{'id': row['id'], 'timestamp': row.get('timestamp'), 'modifyTp': row.get('modifyTp', 0)}
+                     for row in rows if isinstance(row.get('id'), str) and row['id']]
+            data = {'items': items, 'total': len(items)}
+        elif action == 'recordLookup':
+            row = next((copy.deepcopy(r) for r in self.records if r.get('id') == query['recordId']), None)
+            data = {'item': row}
         else: raise AssertionError('Unexpected reader action')
         return {'data': data, 'meta': {'sourceChangedAfterCapture': self.changed, 'cloudFreshness': 'unknown',
                 'appVersion': '4.7.0', 'schemaVersion': 25101000101,
